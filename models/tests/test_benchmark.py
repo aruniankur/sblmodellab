@@ -93,6 +93,17 @@ class BenchmarkTests(unittest.TestCase):
         cfg.file = ""
         self.assertTrue(Path(select_file(cfg)).is_file())
 
+    def test_launcher_selects_file_before_single_mode_validation(self):
+        from models.benchmark import main
+        with patch("models.run.check_environment", return_value="off"), \
+                patch("models.benchmark.benchmark", return_value={"completed_steps": 10}) as run:
+            main(["--model", "control", "--root", str(self.fixture.data),
+                  "--heads", "2", "--head-dim", "8", "--batch-size", "2", "--layers", "1",
+                  "--min-cells", "2"])
+        cfg = run.call_args.args[0]
+        self.assertTrue(Path(cfg.file).is_file())
+        cfg.validate()
+
     def test_benchmark_cli_single_configuration(self):
         _, args = parse_args(["--heads", "8", "--head-dim", "32",
                               "--layers", "3", "--batch-size", "4"])

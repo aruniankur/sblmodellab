@@ -178,12 +178,12 @@ def main(argv=None):
     if args.atom_cache:
         cfg.atom_cache = str(Path(args.atom_cache).expanduser().resolve())
     try:
-        cfg.validate()
         if args.timeout <= 0:
             raise ValueError("timeout must be positive")
         if cfg.model_type == "full" and not Path(cfg.atom_cache).is_file():
             raise ValueError("Chemical cache is missing; run python models/molformer_atoms.py first")
         cfg.file = select_file(cfg)
+        cfg.validate()
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     output = Path(args.out) if args.out else DEFAULT_RESULTS / f"benchmark_{datetime.now():%Y%m%d_%H%M%S_%f}"

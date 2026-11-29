@@ -28,7 +28,7 @@ def check_environment():
     import torch
     if torch.cuda.is_available():
         gpu = torch.cuda.get_device_properties(0)
-        print(f"GPU: {gpu.name}; {gpu.total_memory / 1e9:.2f} GB; CUDA {torch.version.cuda}")
+        print(f"GPU: {gpu.name}; {gpu.total_memory / 2**30:.2f} GiB ({gpu.total_memory / 1e9:.2f} GB); CUDA {torch.version.cuda}")
         amp = "bf16" if torch.cuda.is_bf16_supported() else "off"
         print(f"Training precision: {amp}")
         return amp
