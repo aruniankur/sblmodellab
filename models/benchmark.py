@@ -119,8 +119,10 @@ def parse_args(argv=None):
         parser.add_argument(f"--{flag}", type=int)
     parser.add_argument("--amp", choices=("off", "bf16"))
     parser.add_argument("--normalization", choices=("layernorm", "none"), default="layernorm")
-    parser.add_argument("--no-gene-stats", dest="gene_statistics", action="store_false", default=True)
-    for flag, default in (("query-chunk", 4096), ("readout-chunk", 16),
+    parser.add_argument("--no-gene-stats", dest="gene_statistics", action="store_false", default=None,
+                        help="control model only: omit the five log-expression statistics")
+    parser.add_argument("--query-chunk", type=int, default=4096, help="control model only: cosine SDPA query chunk size")
+    for flag, default in (("readout-chunk", 16),
                           ("n-control", 512), ("n-target", 128), ("min-cells", 128)):
         parser.add_argument(f"--{flag}", type=int, default=default)
     parser.add_argument("--atom-cache")

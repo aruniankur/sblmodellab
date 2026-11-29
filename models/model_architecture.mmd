@@ -1,0 +1,89 @@
+---
+title: Tahoe-100M full perturbation model
+config:
+  theme: base
+  themeVariables:
+    fontFamily: "Arial, sans-serif"
+    fontSize: "17px"
+    background: "#f8fafc"
+    primaryTextColor: "#14233b"
+    lineColor: "#536880"
+    clusterBkg: "#f8fafc"
+    clusterBorder: "#a4b5c9"
+    edgeLabelBackground: "#f8fafc"
+  flowchart:
+    htmlLabels: false
+    useMaxWidth: false
+    nodeSpacing: 25
+    rankSpacing: 35
+    curve: linear
+---
+flowchart TB
+    accTitle: Tahoe-100M full perturbation model
+    accDescr: Cell-line-conditioned gene embeddings and normalized control profiles feed direct cosine SDPA. Repeated chemical cross-attention and gene self-attention prepare the gene states for a coordinate-conditioned expression readout.
+
+    subgraph CONTEXT["1 · Cell-line conditioning and co-expression"]
+        direction LR
+        E["Gene and cell-line embeddings<br/>Look up G × D genes and B × D cell lines<br/>Broadcast, multiply element-wise, then LayerNorm<br/>E · B × G × D"]
+        P["DMSO expression · B × G × Cᵢₙ<br/>log1p(CP10K), L2-normalized<br/>across control cells per gene → P"]
+        V["conc_emb · Linear D → K<br/>V · B × G × K"]
+        COS["Direct cosine SDPA · scale 10<br/>Q = P, key = P, value = V<br/>U = V + SDPA(P, P, V)"]
+        CFF["Pre-norm FFN residual<br/>R = U + FFN(LayerNorm(U))<br/>K → D → K · GELU"]
+        MERGE["Concatenate E and R · B × G × (D+K)<br/>merger · Linear (D+K) → D → LayerNorm<br/>Add E via the gene residual · x₀: B × G × D"]
+        E --> V --> COS --> CFF --> MERGE
+        P --> COS
+        E -.->|"gene residual and merger input"| MERGE
+    end
+
+    subgraph STACK["2 · ExternalPerturbAttention · repeat L times, passing each output to the next block"]
+        direction LR
+        X["Incoming gene states x<br/>B × G × D"]
+        CHEM["MolFormer tokens + log₁₀(dose + 0.001)<br/>B × T × F · valid-token mask B × 1 × 1 × T<br/>Linear F → D → LayerNorm · shared across blocks"]
+        Q["Gene pre-norm → q_linear<br/>Q · B × H × G × d"]
+        KV["Chemical pre-norm → kv_linear<br/>K, V · B × H × T × d each"]
+        CROSS["Masked chemical cross-attention<br/>Multi-head SDPA: genes query chemicals<br/>Merge heads → a · B × G × D"]
+        CC["Chemical pre-norm FFN residual<br/>c = a + FFN(LayerNorm(a))<br/>D → M·D → D · GELU"]
+        SELF["Gene self-attention<br/>Concat x and c → LayerNorm → kqv<br/>2D → 3D, split K, Q, V<br/>Unmasked SDPA over G genes → merge heads → g"]
+        FUSE["Add attention and chemical context<br/>z = x + g + 0.2 × c<br/>B × G × D"]
+        OUT["Gene pre-norm FFN residual<br/>Output = z + FFN(LayerNorm(z))<br/>D → M·D → D · GELU"]
+        X --> Q --> CROSS --> CC --> SELF --> FUSE --> OUT
+        CHEM --> KV --> CROSS
+        CHEM -.->|"valid-token mask"| CROSS
+        X -.->|"concat input"| SELF
+        X -.->|"attention residual"| FUSE
+        CC -.->|"fixed scale 0.2"| FUSE
+    end
+
+    subgraph READOUT["3 · Coordinate-conditioned readout"]
+        direction LR
+        POST["Final LayerNorm over D<br/>Gene states · B × G × D"]
+        COORD["Target coordinates<br/>B × Cₒᵤₜ × 2"]
+        PAIR["Broadcast across cells and genes<br/>Concat coordinates first<br/>B × Cₒᵤₜ × G × (D+2)"]
+        MLP["coordi_layer · pointwise MLP<br/>D+2 → ⌊D/2⌋ → ⌊D/4⌋ → 1<br/>GELU between linear layers"]
+        PRED["Predicted expression<br/>Squeeze last axis<br/>B × Cₒᵤₜ × G"]
+        LOSS["Training · scaled squared error<br/>Sum over genes, average over cells and wells<br/>Divide by Gᶻ · default z = 0.5"]
+        POST --> PAIR --> MLP --> PRED --> LOSS
+        COORD --> PAIR
+    end
+
+    CONTEXT --> STACK --> READOUT
+
+    subgraph KEY["Shapes and memory settings"]
+        direction LR
+        DIMS["B wells · G genes · Cᵢₙ control cells · Cₒᵤₜ target cells · T chemical tokens<br/>F chemical width · D hidden width · K bottleneck width · H heads · d = D/H<br/>M FFN multiplier (default 2) · L attention blocks"]
+        OPTIONS["One cell-line ID per well; the data plan saves the lookup mapping<br/>Attention dropout defaults to 0 · optional block activation checkpointing<br/>Readout can chunk across target cells · co-expression SDPA uses a single call"]
+        DIMS ~~~ OPTIONS
+    end
+    READOUT ~~~ KEY
+
+    classDef input fill:#edf4ff,stroke:#6790ca,color:#14233b,stroke-width:1.5px
+    classDef context fill:#e3f5f1,stroke:#42877d,color:#14233b,stroke-width:1.5px
+    classDef attention fill:#f0ebfd,stroke:#8366b2,color:#14233b,stroke-width:1.5px
+    classDef output fill:#fff2df,stroke:#b68243,color:#14233b,stroke-width:1.5px
+    classDef note fill:#eef3f8,stroke:#a4b5c9,color:#253951,stroke-width:1px
+    class P,X,CHEM,COORD input
+    class E,V,COS,CFF,MERGE context
+    class Q,KV,CROSS,CC,SELF,FUSE,OUT attention
+    class POST,PAIR,MLP,PRED,LOSS output
+    class DIMS,OPTIONS note
+

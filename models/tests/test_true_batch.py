@@ -27,7 +27,7 @@ class TrueBatchUnitTests(unittest.TestCase):
     def setUp(self):
         torch.manual_seed(17);torch.set_num_threads(1)
         self.cfg=TrainingConfig(heads=2,head_dim=8,layers=2,dropout=0,amp='off',query_chunk=7,readout_chunk=3)
-        self.ex=[SimpleNamespace(control=torch.rand(24,16),coords=torch.rand(8,2),target=torch.rand(8,24),drug=d,concentration=.05+i) for i,d in enumerate(['A','B','A'])]
+        self.ex=[SimpleNamespace(control=torch.rand(24,16),coords=torch.rand(8,2),target=torch.rand(8,24),drug=d,concentration=.05+i,cell_line_id=i%2) for i,d in enumerate(['A','B','A'])]
         self.store=VariableTokens();self.device=torch.device('cpu')
     def test_batched_output_and_all_gradients_match_accumulation_with_padding(self):
         model=create_model(self.cfg,24,6).eval();reference=copy.deepcopy(model)
@@ -66,7 +66,9 @@ class TrueBatchUnitTests(unittest.TestCase):
         for ex in self.ex:(loss_for(reference,ex,self.cfg,self.device,self.store)/3).backward()
         for p,q in zip(model.parameters(),reference.parameters()):torch.testing.assert_close(p.grad,q.grad,atol=2e-6,rtol=2e-4)
     def test_old_schema_preserves_batch_one_and_new_requires_setting(self):
-        config=self.cfg.to_dict();config.pop('batch_size');config.pop('accumulate_batches');config.pop('checkpoint_layers')
+        config = dict(self.cfg.to_dict(), model_type="control", normalization="none")
+        for key in ("batch_size", "accumulate_batches", "checkpoint_layers"):
+            config.pop(key)
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'last.pt';torch.save(dict(schema_version=9,config=config),path)
             _,state=load_checkpoint(path);self.assertEqual(state['config']['batch_size'],1);self.assertTrue(state['config']['accumulate_batches'])

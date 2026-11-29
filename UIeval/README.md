@@ -44,15 +44,20 @@ use the SSH route when the server should not expose it on the network.
 - **Live updates** defaults to on, polling every **2 seconds**; change to 1–10 seconds.
 - Pause live updates or refresh manually without stopping training.
 - Filter per-pass charts/table by epoch, plate or cell line. Empty selections mean all.
+- **Recent points to show** defaults to 200. Change the slider to show the latest
+  matching passes in the loss, gradient and performance charts and the log table.
+  Run comparisons show the latest selected number of points from each run.
 - Choose rolling smoothing and a backward-pass or optimizer-step horizontal axis.
+- The loss chart overlays model loss, the target-mean reference and the input
+  DMSO-mean baseline when the run recorded those values.
 - Select gradient modules and linear/log axes. Plotly zoom/legend state is retained
   during periodic refreshes when the chart identity remains the same.
 - Overlay up to three other runs under **Compare runs**.
 
-Views include loss history and saved epoch scores; module gradients; recorded
-step time and peak allocated VRAM; architecture/parameter counts; and the latest
-1,000 matching log rows. Comparisons use entire runs rather than the selected
-run's filters. Incompatible loss targets/scales trigger a comparison warning.
+Views include recent loss and saved epoch scores, module gradients, recorded step
+time and peak allocated VRAM, architecture and parameter counts, and recent log
+rows. Run comparisons ignore the selected run's filters. Incompatible loss
+targets or scales trigger a comparison warning.
 
 Top cards summarize the entire selected run. Completed-epoch scores come from
 `info.json` and update at epoch boundaries. Reconstruction probes from training
@@ -70,8 +75,9 @@ charts and flagged. A replaced/truncated CSV, including after checkpoint resume,
 resets the reader. JSON reads retain their last good value during temporary
 write/replace errors.
 
-Large curves are smoothed before downsampling for display (at most about 1,800
-points per trace). The in-memory data still includes all complete records.
+The recent-points limit affects display only. The dashboard retains all complete
+records in memory, and training keeps the full CSV history. Rolling curves can
+use records from before the visible window.
 Charts with zero gradients omit those values on logarithmic axes. A stale log
 is not automatically called a failed run: loading/evaluation can take time.
 

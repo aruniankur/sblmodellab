@@ -7,20 +7,18 @@ from models.control_model import ControlPerturbationModel
 from models.model import PerturbationModel, perturbation_loss
 
 
-def create_model(cfg, n_genes, chem_dim=None):
+def create_model(cfg, n_genes, chem_dim=None, *, num_cell_lines=48):
     kwargs = dict(dim=cfg.dim, conc_dim=cfg.conc_dim, num_heads=cfg.heads,
                   num_layers=cfg.layers, dropout=cfg.dropout, num_of_genes=n_genes,
                   cell_coordi_dim=2, normalization=cfg.normalization == "layernorm",
-                  gene_statistics=cfg.gene_statistics, gene_residual=cfg.gene_residual)
+                  gene_residual=cfg.gene_residual)
     if cfg.model_type == "control":
-        return ControlPerturbationModel(**kwargs)
+        return ControlPerturbationModel(gene_statistics=cfg.gene_statistics, **kwargs)
     if chem_dim is None:
         raise ValueError("Chemical feature width must be inferred from the token cache")
     return PerturbationModel(chem_dim=chem_dim, attention_normalization=cfg.attention_normalization,
-                             legacy_attention_norms=cfg.legacy_attention_norms,
                              chem_ffn_residual=cfg.chem_ffn_residual, ffn_multiplier=cfg.ffn_multiplier,
-                             joint_normalization=cfg.joint_normalization,
-                             chem_skip_gate=cfg.chem_skip_gate, chem_skip_init=cfg.chem_skip_init,
+                             num_of_cell_line=num_cell_lines,
                              checkpoint_layers=cfg.checkpoint_layers, **kwargs)
 
 
@@ -37,13 +35,17 @@ def predict_batch(model, examples, cfg, device, store=None):
         raise ValueError("A forward batch needs at least one example")
     control = torch.stack([example.control for example in examples]).to(device)
     coords = torch.stack([example.coords for example in examples]).to(device)
-    chunks = dict(query_chunk=cfg.query_chunk or None, readout_chunk=cfg.readout_chunk or None)
+    readout_chunk = cfg.readout_chunk or None
     if cfg.model_type == "control":
-        return model(control, coords, **chunks)
+        return model(control, coords, query_chunk=cfg.query_chunk or None, readout_chunk=readout_chunk)
     chem, mask = store.collate([example.drug for example in examples],
                                [example.concentration for example in examples], device,
                                mode=cfg.chem_tokens)
-    return model(control, chem, coords, mask, **chunks)
+    cell_ids = [example.cell_line_id for example in examples]
+    if any(cell_line_id is None for cell_line_id in cell_ids):
+        raise ValueError("Full-model batches require a cell-line ID for each example")
+    cell_ids = torch.tensor(cell_ids, dtype=torch.long, device=device)
+    return model(control, chem, coords, cell_ids, chem_mask=mask, readout_chunk=readout_chunk)
 
 
 def predict(model, example, cfg, device, store=None):

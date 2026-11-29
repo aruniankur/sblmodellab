@@ -39,41 +39,43 @@ class ExpressionFeatureTests(unittest.TestCase):
         self.assertEqual(actual.dtype, torch.float32)
         torch.testing.assert_close(actual, gene_expression_statistics(x))
 
-    def test_merger_receives_five_features_and_models_keep_cell_order_invariance(self):
+    def test_control_merger_receives_five_features(self):
         torch.manual_seed(7)
         control = torch.rand(1, 16, 8)
         control[control < .2] = 0
         coords = torch.randn(1, 4, 2)
+        kwargs = dict(dim=16, conc_dim=4, num_of_genes=16)
+        model = ControlPerturbationModel(**kwargs).eval()
+        self.assertEqual(model.merger.in_features, 16 + 4 + 5)
+        captured = []
+        handle = model.merger.register_forward_pre_hook(lambda m, args: captured.append(args[0].detach()))
+        first = model(control, coords, query_chunk=5, readout_chunk=2)
+        handle.remove()
+        torch.testing.assert_close(captured[0][..., -5:], gene_expression_statistics(control))
+        permuted = model(control[..., [4, 1, 7, 3, 0, 6, 5, 2]], coords, query_chunk=5, readout_chunk=2)
+        torch.testing.assert_close(first, permuted, atol=1e-6, rtol=1e-5)
+        scaled = model(control * 3, coords, query_chunk=5, readout_chunk=2)
+        self.assertGreater(float((first - scaled).abs().max()), 1e-5)
+        first.square().mean().backward()
+        self.assertTrue(torch.isfinite(model.merger.weight.grad).all())
+        self.assertGreater(float(model.merger.weight.grad[:, -5:].abs().sum()), 0)
+        ablated = ControlPerturbationModel(**kwargs, gene_statistics=False).eval()
+        self.assertEqual(ablated.merger.in_features, 16 + 4)
+        with torch.no_grad():
+            torch.testing.assert_close(ablated(control, coords), ablated(control * 3, coords),
+                                       atol=1e-6, rtol=1e-5)
+
+    def test_full_merger_uses_only_gene_embeddings_and_coexpression(self):
+        model = PerturbationModel(dim=16, conc_dim=4, num_heads=2, num_layers=1,
+                                  num_of_genes=16, chem_dim=5).eval()
+        self.assertEqual(model.merger.in_features, 16 + 4)
+        control = torch.rand(1, 16, 8)
         chem = torch.rand(1, 3, 5)
-        for cls in (ControlPerturbationModel, PerturbationModel):
-            kwargs = dict(dim=16, conc_dim=4, num_heads=2, num_layers=1,
-                          dropout=0., num_of_genes=16)
-            if cls is PerturbationModel:
-                kwargs["chem_dim"] = 5
-            model = cls(**kwargs).eval()
-            self.assertEqual(model.merger.in_features, 16 + 4 + 5)
-            captured = []
-            handle = model.merger.register_forward_pre_hook(lambda m, args: captured.append(args[0].detach().clone()))
-            def predict(context):
-                args = (context, coords) if cls is ControlPerturbationModel else (context, chem, coords)
-                return model(*args, query_chunk=5, readout_chunk=2)
-            first = predict(control)
-            torch.testing.assert_close(captured[0][..., -5:], gene_expression_statistics(control))
-            permuted = predict(control[..., [4, 1, 7, 3, 0, 6, 5, 2]])
-            torch.testing.assert_close(first, permuted, atol=1e-6, rtol=1e-5)
-            scaled = predict(control * 3)
-            self.assertGreater(float((first - scaled).abs().max()), 1e-5)
-            first.square().mean().backward()
-            self.assertTrue(torch.isfinite(model.merger.weight.grad).all())
-            self.assertGreater(float(model.merger.weight.grad[:, -5:].abs().sum()), 0)
-            handle.remove()
-            old = cls(**kwargs, gene_statistics=False).eval()
-            self.assertEqual(old.merger.in_features, 16 + 4)
-            self.assertEqual(sum(p.numel() for p in model.parameters()) - sum(p.numel() for p in old.parameters()), 5 * 16)
-            with torch.no_grad():
-                args1 = (control, coords) if cls is ControlPerturbationModel else (control, chem, coords)
-                args2 = (control * 3, coords) if cls is ControlPerturbationModel else (control * 3, chem, coords)
-                torch.testing.assert_close(old(*args1), old(*args2), atol=1e-6, rtol=1e-5)
+        coords = torch.randn(1, 4, 2)
+        ids = torch.tensor([0])
+        with torch.no_grad():
+            torch.testing.assert_close(model(control, chem, coords, ids), model(control * 3, chem, coords, ids),
+                                       atol=1e-6, rtol=1e-5)
 
 
 if __name__ == "__main__":

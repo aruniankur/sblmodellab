@@ -11,7 +11,7 @@ import torch
 
 from models.training.config import TRAINED_ROOT
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 14
 
 
 def write_json(path, value):
@@ -44,7 +44,7 @@ def checkpoint_path(value):
 def load_checkpoint(value):
     path = checkpoint_path(value)
     state = torch.load(path, map_location="cpu", weights_only=False)
-    if state.get("schema_version") not in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, SCHEMA_VERSION):
+    if state.get("schema_version") not in range(1, SCHEMA_VERSION + 1):
         raise ValueError("This checkpoint predates the organized pipeline; start a new run")
     if state["schema_version"] == 1:
         # Older runs have no norm parameters or matching optimizer/CSV groups.
@@ -72,7 +72,7 @@ def load_checkpoint(value):
     elif "chem_ffn_residual" not in state["config"]:
         raise ValueError("Checkpoint is missing its chemical-FFN-residual architecture setting")
     if state["schema_version"] < 8:
-        # Earlier configs did not record FFN width / joint-norm placement.
+        # Earlier configs did not record FFN width.
         # Infer from tensors, including experimental older-schema checkpoints.
         weights = state.get("model", {})
         first_ffn = weights.get("layers.0.chem_ffn.0.weight")
@@ -85,16 +85,8 @@ def load_checkpoint(value):
         else:
             inferred_multiplier = 4
         state["config"].setdefault("ffn_multiplier", inferred_multiplier)
-        has_joint_norm = any(key.startswith("layers.") and ".joint_norm." in key for key in weights)
-        state["config"].setdefault("joint_normalization", has_joint_norm if weights else True)
-    elif "ffn_multiplier" not in state["config"] or "joint_normalization" not in state["config"]:
-        raise ValueError("Checkpoint is missing FFN-width or joint-normalization architecture settings")
-    if state["schema_version"] < 9:
-        # Old runs have no gate parameters, optimizer slots or CSV gradient groups.
-        state["config"].setdefault("chem_skip_gate", False)
-        state["config"].setdefault("chem_skip_init", 0.1)
-    elif "chem_skip_gate" not in state["config"] or "chem_skip_init" not in state["config"]:
-        raise ValueError("Checkpoint is missing chemical-skip-gate architecture settings")
+    elif "ffn_multiplier" not in state["config"]:
+        raise ValueError("Checkpoint is missing its FFN-width architecture setting")
     if state["schema_version"] < 10:
         # Preserve old one-well forwards, accumulation, CSV and RNG continuation.
         state["config"].setdefault("batch_size", 1)
@@ -102,14 +94,24 @@ def load_checkpoint(value):
         state["config"].setdefault("accumulate_batches", True)
     elif "batch_size" not in state["config"] or "checkpoint_layers" not in state["config"] or "accumulate_batches" not in state["config"]:
         raise ValueError("Checkpoint is missing its forward batch_size or checkpoint_layers setting")
-    if state["schema_version"] < 11:
-        state["config"].setdefault("legacy_attention_norms", True)
-    elif "legacy_attention_norms" not in state["config"]:
-        raise ValueError("Checkpoint is missing its legacy-attention-norms setting")
     if state["schema_version"] < 12:
         state["config"].setdefault("sampling_strategy", "legacy")
     elif "sampling_strategy" not in state["config"]:
         raise ValueError("Checkpoint is missing its sampling strategy")
+    config = state["config"]
+    legacy_norms = config.pop("legacy_attention_norms", state["schema_version"] < 11)
+    config.pop("joint_normalization", None)
+    config.pop("chem_skip_gate", None)
+    config.pop("chem_skip_init", None)
+    if config.get("model_type", "full") == "full":
+        if legacy_norms and config["normalization"] != "none":
+            raise ValueError("This full-model checkpoint uses removed legacy attention norms. Start a new run.")
+        if config["gene_statistics"]:
+            raise ValueError("This full-model checkpoint uses removed gene statistics. Start a new run.")
+        if state["schema_version"] < 14:
+            raise ValueError("This full-model checkpoint predates cell-line embeddings. Start a new run.")
+        if not state.get("plan", {}).get("cell_line_ids"):
+            raise ValueError("Full-model checkpoint is missing its cell-line ID mapping")
     return path.parent, state
 
 

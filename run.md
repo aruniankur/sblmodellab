@@ -204,7 +204,7 @@ python models/train_small.py --model full --file plate6_CVCL_1125.h5ad --heads 8
 python models/train_small.py --model control --file plate6_CVCL_1125.h5ad --heads 8 --head-dim 100 --epochs 10
 ```
 
-Omit `--file` to select interactively. Single-file training defaults to learning rate `0.0003` and dropout `0`; all-file training defaults to `0.0001` and dropout `0.1`. Both use clipping at 3.
+Omit `--file` to select interactively. Single-file training defaults to learning rate `0.0003` and dropout `0`; all-file training defaults to `0.0001` and dropout `0`. Both use clipping at 3.
 
 ### Inspect data without training
 
@@ -259,13 +259,14 @@ Do not pass architecture, data-path or sampling overrides with `--resume`; they 
 
 Saved data paths must remain accessible. Moving a run between machines does not automatically remap its saved absolute dataset paths.
 
-New runs enable LayerNorm, five log-expression statistics and the gene residual:
+New full-model runs learn one embedding per cell line. The embedding modulates
+the gene embeddings before co-expression attention. The run saves its cell-line
+ID mapping so a resumed run uses the same embedding rows. Held-out lines have
+separate rows with no training examples for them. The control model retains its
+five log-expression statistics.
 
-```text
-gene_states = LayerNorm(merger(features) + gene_embeddings)
-```
-
-Current checkpoints use schema 10. Older supported checkpoints preserve their original architecture when settings are absent, including a disabled gene residual. New full-model runs also use `chem_context = LayerNorm(chem_context + chem_ffn(chem_context))`. Schema-5 and older checkpoints keep this chemical FFN residual disabled when its setting is absent. Starting a new run uses the current defaults; resuming does not silently upgrade an older architecture.
+Current checkpoints use schema 14. Earlier full-model checkpoints require the
+code revision that trained them. Older control checkpoints can still resume.
 
 ## 9. Understand saved files and progress
 
@@ -405,14 +406,14 @@ Extract the archive directly into `models/trained_model/`, keeping the enclosed 
 Memory-tuning example for a **new** run:
 
 ```bash
-python models/train.py --model full --heads 8 --head-dim 128 --layers 4 --epochs 10 --query-chunk 1024 --readout-chunk 8
+python models/train.py --model full --heads 8 --head-dim 128 --layers 4 --epochs 10 --readout-chunk 8
 ```
 
-These chunks bound cosine-context and readout memory. They do not chunk the full model's gene self-attention stack, so they cannot solve every memory bottleneck. Match them in the benchmark if you change them.
+Readout chunks limit coordinate readout memory. The full model evaluates cosine SDPA and gene self-attention in one call each. The control model also accepts `--query-chunk` for its cosine SDPA. Match your chunk settings in the benchmark.
 
-Useful defaults: weight decay `0.01`, gradient clipping `3`, scale exponent `0.5`, query chunk `4096`, readout chunk `16`, and seed `0`.
+Useful defaults: weight decay `0.01`, gradient clipping `3`, scale exponent `0.5`, control query chunk `4096`, readout chunk `16`, and seed `0`.
 
-For new-run architecture ablations, training accepts `--no-chem-ffn-residual`, `--no-gene-residual`, `--no-gene-stats` and `--normalization none`. All are opt-in departures from the current defaults. Do not use these flags with resume.
+For new-run architecture ablations, training accepts `--no-chem-ffn-residual`, `--no-gene-residual` and `--normalization none`. The control model also accepts `--no-gene-stats`. Do not use these flags with resume.
 
 ## 14. Checks and code reference
 
@@ -441,13 +442,10 @@ python zipfolder.py --help
 
 Core code lives under `models/`; the dashboard is under `UIeval/`. See `models/README_training.md` for implementation details and `models/model_flow.mmd` for the architecture diagram. There is no standalone inference CLI documented here; training checkpoints require the matching model architecture and input preparation for custom prediction code.
 
-New full-model runs use `ffn_multiplier=2` and `joint_normalization=False`. These settings are saved explicitly. Older checkpoint widths and joint-norm placement are inferred from saved weights when absent. Use a new run for the current architecture.
+New full-model runs use `ffn_multiplier=2`. Compatible older checkpoints can infer the FFN width from saved weights.
 
-New full-model runs enable a learnable direct chemical skip per block. Each
-sigmoid gate starts at 0.1; use `--chem-skip-init` or `--no-chem-skip-gate` for
-new-run ablations. Schema 9 saves the gate settings and learned weights.
-Older checkpoints resume with gates disabled. Effective per-layer values are
-saved in each completed epoch's `chem_skip_gates` entry in `info.json`.
+Full-model blocks add `0.2 * chem_context` to the gene attention residual,
+then apply the pre-normalized gene FFN and its residual.
 
 `run.py` now asks for forward batch size B on new and continued training.
 New runs default to B=2, with an optimizer update after every forward/backward

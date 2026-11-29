@@ -58,14 +58,16 @@ def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9, progress=False):
             raise ValueError("File needs DMSO context and eligible finite-coordinate target wells")
         count = cfg.batches_per_unit if cfg.accumulate_batches else cfg.batch_size
         picks = rng.choice(len(wells), size=count, replace=count > len(wells))
-        examples = [sample_example(backed, wells[int(pick)].sample, cfg, rng, index)
+        # The capacity trial uses one file, so all examples share one cell line.
+        examples = [sample_example(backed, wells[int(pick)].sample, cfg, rng, index, cell_line_id=0)
                     for index, pick in enumerate(picks)]
         result.update(n_genes=backed.n_vars, file=str(Path(cfg.file).resolve()),
                       micro_batches_per_unit=math.ceil(count / cfg.batch_size), data_seconds=time.perf_counter() - started)
         backed.close()
         backed = None
         store = load_chemistry(cfg)
-        model = create_model(cfg, result["n_genes"], store.dim + 1 if store else None).to(device)
+        chem_dim = store.dim + 1 if store else None
+        model = create_model(cfg, result["n_genes"], chem_dim, num_cell_lines=1).to(device)
         model.train()
         groups = parameter_counts(model)
         result["parameters"] = sum(groups.values())

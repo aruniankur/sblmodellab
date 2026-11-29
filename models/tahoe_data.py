@@ -274,6 +274,7 @@ class Example:
     coords: torch.Tensor  # (n_target, 2)  float32
     drug: str
     concentration: float
+    cell_line_id: int | None = None
 
 
 def _pick(rows: np.ndarray, n: int, rng: np.random.Generator) -> np.ndarray:
@@ -289,6 +290,8 @@ def build_example(
     n_control: int,
     n_target: int,
     rng: np.random.Generator,
+    *,
+    cell_line_id: int | None = None,
 ) -> Example:
     control_rows = _pick(control_well.rows, n_control, rng)
     target_rows = _pick(drug_well.rows, n_target, rng)
@@ -306,6 +309,7 @@ def build_example(
         coords=coords,
         drug=drug_well.drug,
         concentration=drug_well.concentration,
+        cell_line_id=cell_line_id,
     )
 
 

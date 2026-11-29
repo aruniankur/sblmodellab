@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pandas as pd
 from streamlit.testing.v1 import AppTest
 
+from UIeval.charts import metric_chart
 from UIeval.data import LiveLogReader, RunReader, discover_runs, filter_frame, x_values
 
 HEADER = ['epoch','optimizer_step','backward_pass','file','plate','cell_line','loss',
@@ -146,6 +147,48 @@ class AppTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertTrue(any('Paused' in cap.value for cap in app.caption))
         self.assertEqual(len(app.tabs),6)
+
+
+    def test_recent_window_limits_loss_and_gradients_and_preserves_csv_history(self):
+        run = make_run(self.root)
+        path = run / "log.csv"
+        with path.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(HEADER + ["t_mean_loss", "i_mean_loss"])
+            for step in range(1, 231):
+                writer.writerow([1, step, step, "plate1_A.h5ad", 1, "A", step, 2., .5, .2, 1.2,
+                                 "" if step == 150 else step * 2, step * 3])
+        saved_csv = path.read_bytes()
+        plots = {}
+
+        def capture(*args, **kwargs):
+            figure = metric_chart(*args, **kwargs)
+            plots[kwargs["y_title"]] = figure
+            return figure
+
+        with patch("UIeval.charts.metric_chart", side_effect=capture):
+            app = AppTest.from_file(self.app_path, default_timeout=20).run()
+            self.assertFalse(app.exception)
+            slider = app.slider(key="recent_points")
+            self.assertEqual(slider.value, 200)
+            self.assertEqual(list(plots["Expression loss"].data[0].x), list(range(31, 231)))
+            slider.set_value(100).run()
+            self.assertFalse(app.exception)
+            self.assertTrue(any("Showing latest 100" in caption.value for caption in app.caption))
+            self.assertTrue(any("CSV retains the full history" in caption.value for caption in app.caption))
+
+            displayed = range(131, 231)
+            loss = plots["Expression loss"]
+            for trace in [*loss.data, *plots["Gradient norm · rolling median"].data]:
+                self.assertEqual(list(trace.x), list(displayed))
+            curves = {trace.name: trace for trace in loss.data if trace.showlegend is not False}
+            self.assertEqual(set(curves), {"Model loss", "Target mean loss", "DMSO mean loss"})
+            self.assertAlmostEqual(curves["Model loss"].y[0], 106.5)
+            self.assertTrue(pd.isna(curves["Target mean loss"].y[150 - 131]))
+            self.assertEqual(curves["DMSO mean loss"].y[-1], 616.5)
+
+        self.assertEqual(path.read_bytes(), saved_csv)
+        self.assertEqual(len(LiveLogReader().poll(path).frame), 230)
 
 
 if __name__=='__main__':unittest.main()

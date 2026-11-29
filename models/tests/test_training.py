@@ -185,7 +185,7 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("t_mean_loss=", stream.getvalue())
         self.assertIn("i_mean_loss=", stream.getvalue())
         _, state = load_checkpoint(run)
-        self.assertEqual(state["schema_version"], 12)
+        self.assertEqual(state["schema_version"], 14)
 
     def test_full_single_training_and_additional_epoch_resume(self):
         cfg = self.cfg(model_type="full", mode="single", file=str(self.data / "plate1_A.h5ad"))
@@ -204,8 +204,10 @@ class PipelineTests(unittest.TestCase):
         info = json.loads((run / "info.json").read_text())
         self.assertEqual(info["status"], "finished")
         self.assertIn("reconstruction_probe", info["epochs"][0])
-        self.assertEqual(len(info["epochs"][0]["chem_skip_gates"]), 1)
-        self.assertIn("grad_layer0.chem_skip_gate_logit", rows[0])
+        self.assertEqual(info["model"]["chemical_context_scale"], 0.2)
+        self.assertEqual(state["plan"]["cell_line_ids"], {"A": 0})
+        self.assertEqual(state["model"]["cell_embedding.weight"].shape[0], 1)
+        self.assertGreater(float(rows[0]["grad_cell_embedding"]), 0)
         self.assertTrue((run / "best.pt").exists())
         self.assertTrue(run.name.endswith("_full"))
 
@@ -216,15 +218,18 @@ class PipelineTests(unittest.TestCase):
             context = torch.rand(1, 16, 8)
             coords = torch.rand(1, 4, 2)
             inputs = (context, coords) if model_type == "control" else (
-                context, torch.rand(1, 3, 5), coords, torch.ones(1, 1, 1, 3, dtype=torch.bool))
+                context, torch.rand(1, 3, 5), coords, torch.tensor([0]), torch.ones(1, 1, 1, 3, dtype=torch.bool))
+            chunks = {"readout_chunk": 2}
+            if model_type == "control":
+                chunks["query_chunk"] = 5
             reference = model(*inputs)
-            chunked = model(*inputs, query_chunk=5, readout_chunk=2)
+            chunked = model(*inputs, **chunks)
             torch.testing.assert_close(reference, chunked, atol=1e-6, rtol=1e-5)
             model.zero_grad()
             reference.square().mean().backward()
             grads = {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
             model.zero_grad()
-            model(*inputs, query_chunk=5, readout_chunk=2).square().mean().backward()
+            model(*inputs, **chunks).square().mean().backward()
             for name, p in model.named_parameters():
                 if name in grads:
                     torch.testing.assert_close(grads[name], p.grad, atol=1e-6, rtol=1e-4)
@@ -237,21 +242,23 @@ class PipelineTests(unittest.TestCase):
                      if isinstance(module, torch.nn.LayerNorm)}
             expected = {"merger_norm"}
             if model_type == "full":
-                expected |= {"chem_norm"}
-                self.assertFalse(hasattr(model, "final_norm"))
+                expected |= {"chem_norm", "gene_norm", "conc_ffn_norm", "post_norm"}
                 expected |= {f"layers.{i}.{name}" for i in range(2)
-                             for name in ("chem_ffn_norm", "gene_ffn_norm")}
+                             for name in ("gene_query_norm", "chem_kv_norm", "chem_ffn_norm",
+                                          "gene_attn_norm", "gene_ffn_norm")}
             self.assertEqual(set(norms), expected)
             for name, module in norms.items():
-                self.assertEqual(module.normalized_shape, (32,) if name.endswith("joint_norm") else (16,))
+                width = {"conc_ffn_norm": cfg.conc_dim, "gene_attn_norm": 2 * cfg.dim}.get(
+                    name.split(".")[-1], cfg.dim)
+                self.assertEqual(module.normalized_shape, (width,))
             chemistry_calls = []
             handle = model.chem_norm.register_forward_hook(lambda *args: chemistry_calls.append(1)) if model_type == "full" else None
             context = torch.rand(1, 16, 8)
             coords = torch.rand(1, 4, 2)
             args = (context, coords) if model_type == "control" else (
-                context, torch.rand(1, 3, 5), coords,
+                context, torch.rand(1, 3, 5), coords, torch.tensor([0]),
                 torch.ones(1, 1, 1, 3, dtype=torch.bool))
-            output = model(*args, query_chunk=5, readout_chunk=2)
+            output = model(*args, readout_chunk=2)
             self.assertEqual(output.shape, (1, 4, 16))
             self.assertTrue(torch.isfinite(output).all())
             output.square().mean().backward()
@@ -275,10 +282,10 @@ class PipelineTests(unittest.TestCase):
             context = torch.rand(1, 16, 8, device=device)
             coords = torch.rand(1, 4, 2, device=device)
             args = (context, coords) if model_type == "control" else (
-                context, torch.rand(1, 3, 5, device=device), coords,
+                context, torch.rand(1, 3, 5, device=device), coords, torch.tensor([0], device=device),
                 torch.tensor([True, True, False], device=device)[None, None, None, :])
             with torch.autocast(device_type=device.type, dtype=torch.bfloat16):
-                output = model(*args, query_chunk=5, readout_chunk=2)
+                output = model(*args, readout_chunk=2)
             loss = output.float().square().mean()
             loss.backward()
             self.assertTrue(torch.isfinite(loss))
@@ -300,7 +307,7 @@ class PipelineTests(unittest.TestCase):
             model.load_state_dict(restored["model"], strict=True)
             train(resume=str(run), additional_epochs=1)
         _, resumed = load_checkpoint(run)
-        self.assertEqual(resumed["schema_version"], 12)
+        self.assertEqual(resumed["schema_version"], 14)
         self.assertEqual(resumed["config"]["normalization"], "none")
         self.assertEqual(resumed["progress"]["epoch"], 2)
         self.assertFalse(any("norm." in key for key in resumed["model"]))
@@ -318,7 +325,7 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(restored["model"]["merger.weight"].shape[1], 20)
             train(resume=str(run), additional_epochs=1)
         _, resumed = load_checkpoint(run)
-        self.assertEqual(resumed["schema_version"], 12)
+        self.assertEqual(resumed["schema_version"], 14)
         self.assertFalse(resumed["config"]["gene_statistics"])
         self.assertEqual(resumed["model"]["merger.weight"].shape[1], 20)
         self.assertEqual(resumed["progress"]["epoch"], 2)

@@ -61,7 +61,7 @@ class ClassRotationTests(unittest.TestCase):
         self.assertEqual(state,restored)
 
     def test_schema_eleven_keeps_legacy_sampler(self):
-        config=TrainingConfig().to_dict();config.pop("sampling_strategy")
+        config=TrainingConfig(model_type="control").to_dict();config.pop("sampling_strategy")
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/"last.pt"
             torch.save(dict(schema_version=11,config=config),path)
@@ -93,6 +93,9 @@ class ClassRotationPipelineTests(unittest.TestCase):
                 partial=train(interrupted)
                 train(resume=str(partial),additional_epochs=1)
                 _,resumed=load_checkpoint(partial)
+            self.assertEqual(reference["plan"]["cell_line_ids"], {"A": 0, "B": 1})
+            self.assertEqual(resumed["plan"]["cell_line_ids"], reference["plan"]["cell_line_ids"])
+            self.assertEqual(reference["model"]["cell_embedding.weight"].shape[0], 2)
             self.assertEqual(reference["progress"]["optimizer_step"],2)
             self.assertEqual(reference["progress"]["sampler_state"],resumed["progress"]["sampler_state"])
             for key,value in reference["model"].items():

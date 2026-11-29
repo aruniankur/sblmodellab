@@ -12,22 +12,24 @@ flowchart TD
 
     subgraph SHARED["Both architectures: control-derived gene context"]
         CTRL --> UNIT["L2-normalize each gene across context cells<br/>x / clamp_min(norm, 1e-12)"]
-        GENE["Learned gene_embedding: G × D"] --> COMP["conc_emb: D → K"]
+        GENE["Learned gene_embedding: G × D"] --> GENEINPUT{"Gene embedding by model"}
+        GENESOURCE["Control: gene embedding<br/>Full: LayerNorm(gene embedding * cell-line embedding)"] --> COMP["conc_emb: D → K"]
         UNIT --> COS["Cosine SDPA<br/>Q=normalized context, K=normalized context<br/>V=compressed gene embeddings; scale=10"]
         COMP --> COS
-        COS --> FFN["conc_ffn: K → D → K; GELU"]
-        FFN --> MERGE["Concatenate with learned gene embeddings<br/>merger: D+K+5 → D"]
-        GENE --> MERGE
-        CTRL --> STATS["Before L2: five log-expression features per gene<br/>mean, population std, detected fraction<br/>positive median, positive p90"]
+        COS --> FFN["Full adds compressed gene embeddings, then a pre-norm FFN residual<br/>conc_ffn: K → D → K; GELU"]
+        FFN --> MERGE["Concatenate with learned gene embeddings<br/>merger: D+K → D for full; D+K+5 → D for control with statistics"]
+        GENEINPUT --> GENESOURCE
+        LINE["Full only: one learned embedding per cell-line ID"] --> GENESOURCE
+        GENESOURCE --> MERGE
+        CTRL --> STATS["Control only, before L2: five log-expression features per gene<br/>mean, population std, detected fraction<br/>positive median, positive p90"]
         STATS --> MERGE
     end
 
-    MERGE --> ADD["Add learned gene embeddings: merger output + embedding"]
-    GENE --> ADD
-    ADD --> MNORM["LayerNorm D after residual addition"]
-    MNORM --> MODE{"Model type"}
-    MODE -->|full| BLOCK
-    MODE -->|control: bypass attention| STATES
+    MERGE --> MODE{"Model type"}
+    MODE -->|full| FULLMERGE["Normalize merger output, then add conditioned gene embeddings"]
+    MODE -->|control| CTRLMERGE["Add gene embeddings, then normalize"]
+    FULLMERGE --> BLOCK
+    CTRLMERGE --> STATES
 
     SMILES["Drug SMILES"] --> MOL["molformer_atoms.py: frozen MolFormer<br/>768 features per token; offline computation"]
     MOL --> CACHE["atom_embeddings.pt<br/>all real tokens by default; special-token rows removed"]
@@ -36,19 +38,19 @@ flowchart TD
     PROJECT --> CNORM["LayerNorm D on chemical states<br/>computed once before the stack"]
 
     subgraph BLOCK["Full model only: ExternalPerturbAttention × layers"]
-        QNORM["LayerNorm D → q_linear on gene states"] --> CROSS["Multi-head cross-attention<br/>Q=normalized gene queries; K,V=normalized drug states; valid-token mask"]
-        CNORM --> CROSS
-        CROSS --> CFFN["chem_ffn: D → 4D → D; GELU"]
-        CFFN -.->|learnable chemical skip; starts at 0.1| RES
+        QUERY["Normalize gene states, then q_linear"] --> CROSS["Multi-head cross-attention<br/>Projected Q, K, V; valid-token mask"]
+        CNORM --> KVNORM["Normalize chemical states, then kv_linear"]
+        KVNORM --> CROSS
+        CROSS --> CFFN["chem_ffn: D → 2D → D; GELU<br/>pre-norm and residual"]
+        CFFN -.->|fixed scale 0.2| RES
         CFFN --> CAT["Concatenate input gene states and chemical context"]
-        CAT --> JNORM["Optional LayerNorm 2D; disabled by default"]
-        JNORM --> QKV["kqv: 2D → 3D; split in K,Q,V order"]
+        CAT --> QKV["LayerNorm, then kqv: 2D → 3D; split in K,Q,V order"]
         QKV --> SELF["Multi-head gene self-attention<br/>H heads over G gene tokens"]
-        SELF --> GFFN["gene_ffn: D → 4D → D; GELU"]
-        GFFN --> RES["Residual: input gene states + gene FFN update<br/>+ sigmoid(gate_logit) � chemical context<br/>then LayerNorm D"]
+        SELF --> RES["Add incoming gene states, attention output, and scaled chemical context"]
+        RES --> GFFN["LayerNorm and gene FFN, then add the residual"]
     end
-    BLOCK --> FNORM["LayerNorm D after full stack"]
-    FNORM --> STATES["Gene states: B × G × D"]
+    BLOCK --> POST["Final LayerNorm"]
+    POST --> STATES["Gene states: B × G × D"]
     STATES --> READOUT["Broadcast gene states and target coordinates<br/>Concatenate coordinates first: B × Cout × G × D+2"]
     COORD --> READOUT
     READOUT --> MLP["coordi_layer: D+2 → D/2 → D/4 → 1<br/>GELU between linear layers"]
@@ -58,11 +60,11 @@ flowchart TD
     LOSS --> BACK["Backward per target well; accumulate loss divided by unit size<br/>gradient clipping at norm 3 → one AdamW update per unit"]
     BACK --> LOG["log.csv: one row per backward pass<br/>batch mean loss + gradients + per-well JSON + timing + peak VRAM"]
     BACK --> SAVE["models/trained_model/model_timestamp_control or full<br/>info.json, config.json, last.pt, best.pt"]
-    CHUNK["Memory controls: query chunks for cosine SDPA<br/>readout chunks across target cells; activation recomputation"] -.-> COS
+    CHUNK["Memory controls: query chunks for control cosine SDPA<br/>readout chunks across target cells; activation recomputation"] -.-> COS
     CHUNK -.-> READOUT
     NOTE["Control has no chemical branch or attention stack.<br/>Head sizing determines D and K; layers/dropout are inactive.<br/>Target coordinates are supplied expression-derived inputs."] -.-> MODE
 
 %% LayerNorm nodes describe new normalized runs; legacy/ablation runs bypass them.
-%% Statistics-free legacy/ablation runs omit STATS and use merger width D+K.
+%% Control runs with statistics disabled also use merger width D+K.
 
 %% Legacy checkpoints disable the gene residual; new runs enable it by default.

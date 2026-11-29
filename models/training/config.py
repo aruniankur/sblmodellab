@@ -23,7 +23,6 @@ class TrainingConfig:
     head_dim: int | None = None  # None preserves the architecture of legacy checkpoints
     layers: int = 1
     ffn_multiplier: int = 2
-    joint_normalization: bool = False  # legacy checkpoint architecture only
     epochs: int = 60
     n_control: int = 512
     n_target: int = 128
@@ -41,18 +40,15 @@ class TrainingConfig:
     lr: float = 1e-4
     weight_decay: float = 0.01
     grad_clip: float = 3.0
-    dropout: float = 0.1
+    dropout: float = 0.0
     normalization: str = "layernorm"
-    gene_statistics: bool = True
-    chem_skip_gate: bool = True
-    chem_skip_init: float = 0.1
+    gene_statistics: bool | None = None  # Defaults to enabled for the control model.
     chem_ffn_residual: bool = True
-    legacy_attention_norms: bool = False  # checkpoint compatibility only
     attention_normalization: bool = True  # chemical/gene FFN output norms
     gene_residual: bool = True
     scale_exponent: float = 0.5
     amp: str = "bf16"
-    query_chunk: int = 4096
+    query_chunk: int = 4096  # Control model only
     readout_chunk: int = 16
     chem_tokens: str = "all"
     atom_cache: str = str(MODELS_ROOT / "cache" / "atom_embeddings.pt")
@@ -62,6 +58,8 @@ class TrainingConfig:
     max_units_per_epoch: int = 0
 
     def __post_init__(self):
+        if self.gene_statistics is None:
+            self.gene_statistics = self.model_type == "control"
         if self.head_dim is not None:
             self.set_head_shape(self.heads, self.head_dim)
 
@@ -100,21 +98,14 @@ class TrainingConfig:
             raise ValueError("The full model needs at least one perturbation layer")
         if isinstance(self.ffn_multiplier, bool) or not isinstance(self.ffn_multiplier, int) or self.ffn_multiplier < 1:
             raise ValueError("ffn_multiplier must be a positive integer")
-        if not isinstance(self.joint_normalization, bool):
-            raise ValueError("joint_normalization must be a boolean")
-        if self.joint_normalization and not self.legacy_attention_norms:
-            raise ValueError("joint_normalization is disabled for new runs")
-        if not isinstance(self.chem_skip_gate, bool):
-            raise ValueError("chem_skip_gate must be a boolean")
-        if (isinstance(self.chem_skip_init, bool) or not isinstance(self.chem_skip_init, (int, float))
-                or not 0 < self.chem_skip_init < 1):
-            raise ValueError("chem_skip_init must be finite and strictly between 0 and 1")
         if not isinstance(self.chem_ffn_residual, bool):
             raise ValueError("chem_ffn_residual must be a boolean")
         if not isinstance(self.gene_residual, bool):
             raise ValueError("gene_residual must be a boolean")
         if not isinstance(self.gene_statistics, bool):
             raise ValueError("gene_statistics must be a boolean")
+        if self.model_type == "full" and self.gene_statistics:
+            raise ValueError("Gene statistics are only available for the control model")
         if self.normalization not in ("layernorm", "none"):
             raise ValueError("normalization must be layernorm or none")
         if self.amp not in ("off", "bf16"):
@@ -145,10 +136,11 @@ def parse_args(argv=None, *, single=False):
     parser.add_argument("--dry-run", action="store_true", help="Inspect selection and one batch; no run saved")
     for flag in ("head-dim", "heads", "layers", "ffn-multiplier", "epochs", "n-control", "n-target",
                  "min-cells", "passes-per-cell-line", "batches-per-unit", "batch-size", "file-cache",
-                 "val-cell-lines", "val-plates", "query-chunk", "readout-chunk", "seed",
+                 "val-cell-lines", "val-plates", "readout-chunk", "seed",
                  "save-every", "max-steps", "max-units-per-epoch"):
         parser.add_argument(f"--{flag}", type=int, default=None)
-    for flag in ("lr", "weight-decay", "grad-clip", "dropout", "scale-exponent", "chem-skip-init"):
+    parser.add_argument("--query-chunk", type=int, help="control model only: cosine SDPA query chunk size")
+    for flag in ("lr", "weight-decay", "grad-clip", "dropout", "scale-exponent"):
         parser.add_argument(f"--{flag}", type=float, default=None)
     parser.add_argument("--amp", choices=("off", "bf16"), default=None)
     parser.add_argument("--chem-tokens", choices=("all", "atoms"), default=None)
@@ -158,11 +150,9 @@ def parse_args(argv=None, *, single=False):
     parser.add_argument("--normalization", choices=("layernorm", "none"), default=None,
                         help="new-run normalization; none enables an architecture ablation")
     parser.add_argument("--no-gene-stats", dest="gene_statistics", action="store_false", default=None,
-                        help="new-run ablation: omit the five log-expression statistics")
+                        help="control model only: omit the five log-expression statistics")
     parser.add_argument("--no-checkpoint-layers", dest="checkpoint_layers", action="store_false", default=None,
                         help="disable attention-layer activation recomputation for a new run")
-    parser.add_argument("--no-chem-skip-gate", dest="chem_skip_gate", action="store_false", default=None,
-                        help="new-run ablation: disable the learnable direct chemical skip")
     parser.add_argument("--no-chem-ffn-residual", dest="chem_ffn_residual", action="store_false", default=None,
                         help="new-run ablation: disable the chemical attention FFN residual")
     parser.add_argument("--no-gene-residual", dest="gene_residual", action="store_false", default=None,

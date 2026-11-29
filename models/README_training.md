@@ -29,17 +29,15 @@ The control model also uses these derived widths, but has no attention stack,
 so `layers` and `dropout` do not affect its computation. Existing checkpoints
 retain their original widths and bottleneck, even if they predate this sizing rule.
 
-New full-model runs enable a chemical FFN residual in every attention block:
-`chem_context = chem_ffn_norm(chem_context + chem_ffn(chem_context))`.
-The setting is saved as `chem_ffn_residual`; checkpoints from schema 5 or older
-resume with their original behavior. Use `--no-chem-ffn-residual` for a new-run
-ablation. The residual adds no parameters, but changes the forward computation.
+Full-model blocks use pre-normalization before attention and FFNs. The chemical
+FFN residual computes `chem_context + chem_ffn(chem_ffn_norm(chem_context))`.
+Use `--no-chem-ffn-residual` to disable the residual for a new run.
 
 ## Two models, two training modes
 
 | Model | Context | Target | Extra input |
 |---|---|---|---|
-| `full` | DMSO cells | Drug-treated cells | MolFormer tokens + dose, treated-cell coordinates |
+| `full` | DMSO cells | Drug-treated cells | MolFormer tokens + dose, treated-cell coordinates, cell-line ID |
 | `control` | DMSO cells | DMSO cells | DMSO target-cell coordinates; no chemicals |
 
 For both models, context and target always belong to the **same plate and cell
@@ -67,7 +65,11 @@ restricted to plates **1-12**, including single-file training.
 
 The planner checks finite-coordinate wells and matching gene identity/order.
 Optional `_coord_verify.csv` bookkeeping skips files known to have no coordinates.
-The actual usable files, training lines and validation lines are saved in JSON.
+The actual usable files, training lines, validation lines, and cell-line ID
+mapping are saved with the run. Full models use one trainable embedding row per
+planned line. Its feature-wise product with the learned gene embedding is
+normalized before co-expression SDPA and the merger. Each held-out line has its
+own embedding row but contributes no training examples to learn it.
 No cell-line IDs or gene counts are hard-coded. A file without DMSO context or an
 eligible target well is omitted. The summary reports the actual number of lines.
 
@@ -93,9 +95,9 @@ The control path never loads that cache. Both models use the targeted hidden-sta
 cells and examples, and divided by `n_genes ** 0.5`.
 
 Full-grid defaults: AdamW, learning rate `1e-4`, weight decay `0.01`, gradient
-clipping `3.0`, dropout `0.1`, eight heads of width `64` (total width `512`,
+clipping `3.0`, dropout `0`, eight heads of width `64` (total width `512`,
 bottleneck `64`) and one perturbation block. Single-file fitting uses learning
-rate `3e-4` and dropout `0`, also with clipping `3.0`. Query chunk `4096` and readout chunk `16` bound activation memory.
+rate `3e-4` and dropout `0`, also with clipping `3.0`. Readout chunk `16` bounds readout memory in both models. The control model also uses query chunk `4096` for cosine SDPA.
 
 Install torch with the appropriate CUDA build, then:
 
@@ -230,9 +232,9 @@ including worker startup and data loading. OOM, numerical errors, and timeouts a
 printed as failures, with a nonzero exit code if four steps did not complete.
 Temporary subprocess request/result files are removed automatically.
 
-Use `--amp`, `--query-chunk`, `--readout-chunk`, `--n-control`, `--n-target`,
-`--min-cells`, `--normalization` and `--no-gene-stats` to match your training setup.
-`--model control` is supported; layers have no effect for that architecture.
+Use `--amp`, `--readout-chunk`, `--n-control`, `--n-target`, `--min-cells`,
+and `--normalization` to match your training setup. For `--model control`,
+`--query-chunk` and `--no-gene-stats` also apply, and layers have no effect.
 One file and one sampled batch do not predict every workload in a full training run.
 
 ## Targeted hidden-state normalization
@@ -242,22 +244,19 @@ capacity benchmark. Current full models use these placements:
 
 | Model | Placement | Normalized feature width |
 |---|---|---|
-| Both | After `merger`, before attention or readout | `dim` |
-| Full | After chemical projection, once before the stack | `dim` |
-| Full | Before each block's `q_linear` | `dim` |
-| Full, optional | Before each block's `kqv`; disabled by default (`joint_normalization=False`) | `2 * dim` |
-| Full | Separate projected Q/K/V norms before head splitting, both attention stages | `dim` each |
-| Full | After chemical attention output + chemical FFN output | `dim` |
-| Full | After gene FFN output + incoming gene residual | `dim` |
-| Full | After the complete attention stack, before readout | `dim` |
+| Both | At the merger | `dim` |
+| Full | After gene and cell-line embedding multiplication | `dim` |
+| Full | Before the co-expression FFN | `conc_dim` |
+| Full | After chemical projection and before the block's Q and K/V projections | `dim` |
+| Full | Before gene self-attention projection | `2 * dim` |
+| Full | Before each chemical and gene FFN | `dim` |
+| Full | After the block stack | `dim` |
 
 LayerNorm uses learnable scale/bias and epsilon `1e-5`. It normalizes each token's
 hidden features; it never normalizes across genes or cells. The chemical states
 are normalized once because they are reused unchanged across attention blocks.
 The chemical FFN residual is enabled for new full-model runs, as described above.
 The cosine kernel, raw coordinates, and output expression scale are unchanged.
-No extra `conc_ffn` normalization or coordinate encoder is introduced. Magnitude
-statistics enter the merger as described below.
 
 For an explicit new-run ablation, pass `--normalization none` to `train.py`,
 `train_small.py` or `benchmark.py`. Saved metadata and benchmark results record
@@ -270,9 +269,9 @@ optimizer parameter groups and CSV schema on resume. Normalized checkpoints
 resume with their own LayerNorm parameters and optimizer state. Normalization
 cannot be changed during resume; use a fresh run for a different architecture.
 
-## Five per-gene log-expression features
+## Per-gene log-expression features in the control model
 
-New full and control models append five features directly to `self.merger`:
+The control model appends five features directly to its merger:
 
 1. Mean `log1p(CP10K)` expression across the sampled DMSO context cells.
 2. Population standard deviation of those same log values (`correction=0`).
@@ -294,13 +293,13 @@ where statistics follow the list above. The merger is now
 No additional MLP is introduced. All summaries are invariant to control-cell
 order and describe the same sampled DMSO population used by the cosine pathway.
 
-The full training, single-file training and capacity benchmark use the same
-feature implementation. Config/metadata record `gene_statistics` and feature
-names. Use `--no-gene-stats` for an explicit new-run ablation.
+Use `--no-gene-stats` to disable the control-model summaries for a new run.
+The full model merges gene embeddings and co-expression context at width
+`dim + conc_dim`.
 
-Schema-1 and schema-2 checkpoints without the statistics setting resume with
+Schema-1 and schema-2 control checkpoints without the statistics setting resume with
 `gene_statistics=False`; their merger weights, optimizer groups and original
-architecture are preserved. New schema-3 checkpoints save the setting explicitly.
+architecture are preserved. Schema 3 introduced the saved setting.
 Start a new run to use five-feature fusion with a formerly statistics-free model.
 
 ## Bring a server run back to your PC
@@ -334,8 +333,9 @@ training also requires the saved data paths to be available on the destination.
 
 ### Gene embedding residual
 
-New runs in both architectures use `LayerNorm(merger(features) + gene_embeddings)`. This adds an identity gradient path without changing parameter counts. `--no-gene-residual` disables it for controlled comparisons. Schema 1Ã¢â‚¬â€œ3 checkpoints keep the residual disabled when the setting is absent; resuming preserves their saved architecture. Schema 4 introduced this setting; current checkpoints use schema 10.
-
+The control model adds the gene embedding before merger LayerNorm. The full
+model adds the cell-line-conditioned gene embedding after merger LayerNorm.
+Use `--no-gene-residual` to disable this residual for a new run.
 
 ### Training mean-loss comparisons
 
@@ -349,65 +349,20 @@ or checkpoint selection. The target mean is a target-derived constant reference.
 Schema 7 adds these CSV columns. On resume, old committed rows receive blank
 baseline fields; values cannot be reconstructed from historical scalar losses.
 
-Current full models use `ffn_multiplier=2` for both FFNs and disable joint normalization before gene KQV by default. Schema 8 records both settings; older checkpoints infer them from saved tensor shapes and parameter keys. FFN width can be set with `--ffn-multiplier 4`. Query and joint normalization are bypassed in new runs; their settings are retained only for legacy checkpoints.
+Full models use `ffn_multiplier=2` for both FFNs. Use
+`--ffn-multiplier 4` for a wider new run.
 
+Every attention block computes `z = x + gene_context + 0.2 * chem_context`
+and returns `z + gene_ffn(gene_ffn_norm(z))`. The chemical contribution
+uses the output of the chemical FFN residual.
 
-New full runs also use a direct chemical skip in every attention block:
-`gene_ffn_norm(x + gene_ffn(gene_context) + sigmoid(chem_skip_gate_logit) * chem_context)`.
-Each block learns its own scalar gate, initialized to 0.1 and bounded to [0, 1]
-by sigmoid. Chemical context is taken after the chemical FFN residual and norm.
-`--chem-skip-init` changes the initial value (strictly between 0 and 1);
-`--no-chem-skip-gate` disables this new-run ablation. Schema 9 records both
-settings and saves the learned logits as model parameters. Gate gradient norms
-are included automatically in CSV parameter groups; effective gate values are
-recorded per completed epoch as `chem_skip_gates` in `info.json`.
-Checkpoints from schema 8 or earlier default to gates disabled, preserving
-strict weight/optimizer loading and original forward behavior. Resuming such a
-run does not enable gates: start a new gated run to use this architecture.
+### Full-model checkpoint compatibility (schema 14)
 
-
-Schema 10 records `batch_size`, `checkpoint_layers`, and legacy-only
-`accumulate_batches`. New runs default to B=2 and no accumulation; each item
-has its own 512 control cells, 128 targets, chemistry, dose and coordinates.
-Chemical tokens are padded with per-item masks; different drugs are preferred
-within a batch when the selected file permits. Short final batches are allowed.
-The interactive launcher asks B for both new and continued runs. CLI examples:
-`python models/train.py --batch-size 4`, or
-`python models/train.py --resume <run> --epochs 2 --batch-size 4`.
-An explicit resumed B disables legacy accumulation and splits pending units if
-needed; a pending old unit may be smaller than the requested B until the next
-epoch. CLI resume without a B override preserves the saved update policy.
-Older checkpoints default to B=1 with their original accumulation policy.
-
-`log.csv` has one row per actual backward batch. `batch_size` is its actual
-number of wells; `batch_samples` is JSON containing each well's drug, dose,
-control/target sample, individual loss and both mean baselines. Top-level losses
-are batch averages; gradients are those of the batch mean before clipping.
-`backward_pass` counts actual backward calls. Epoch losses are weighted by
-number of wells. New CSV columns are added on resume; old rows are B=1.
-The dashboard retains batch metadata as text.
-
-Full-model layer activation checkpointing defaults on to reduce B>1 VRAM:
-layer activations are recomputed during backward with dropout RNG preserved.
-`--no-checkpoint-layers` disables it for new runs. Old checkpoints retain their
-saved behavior. The capacity benchmark uses the configured real forward B;
-use `python models/benchmark.py --batch-size 2` to measure your exact GPU and
-model configuration. Passing a small local test does not certify 48-GB fit.
-
-
-### Attention normalization in new runs (schema 11)
-
-New full-model blocks apply LayerNorm only to the chemical FFN update and
-post-residual gene FFN update. Projected chemical/gene Q, K and V are not
-normalized; the query-input norm is also removed. Parent-model normalization
-is unchanged. Start a new run to use this architecture. Resuming schema 1Ã¢â‚¬â€œ10
-checkpoints preserves their original normalization and optimizer parameter order
-through the compatibility-only `legacy_attention_norms` setting.
-
-New full-model runs also pass the final block output directly to the coordinate
-readout, without an additional final LayerNorm. Legacy checkpoint resumes retain
-the historical final norm and its saved affine parameters.
-
+Schema 14 saves the cell-line ID mapping with the data plan. Resume restores
+that mapping, the embedding weights, and optimizer state. Earlier full-model
+checkpoints require the code revision that trained them. Start a new run to
+train the cell-line-conditioned architecture. Older control checkpoints can
+still resume.
 
 ### Eight-class sampling (schema 12)
 

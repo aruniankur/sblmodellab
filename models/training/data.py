@@ -22,6 +22,14 @@ class DataPlan:
     gene_names: list[str]
     chemical_classes: dict = field(default_factory=dict)
     class_mapping_hash: str = ""
+    cell_line_ids: dict[str, int] = field(default_factory=dict)
+
+    def __post_init__(self):
+        lines = sorted(set(self.train_lines) | set(self.val_lines))
+        if not self.cell_line_ids:
+            self.cell_line_ids = {line: index for index, line in enumerate(lines)}
+        elif set(self.cell_line_ids) != set(lines) or sorted(self.cell_line_ids.values()) != list(range(len(lines))):
+            raise ValueError("Cell-line IDs must map each planned cell line to a unique contiguous index")
 
     def to_dict(self):
         return vars(self)
@@ -163,12 +171,13 @@ def validation_units(plan, cfg):
     return units
 
 
-def sample_example(backed, sample, cfg, rng, index=0, control_sample=None):
+def sample_example(backed, sample, cfg, rng, index=0, control_sample=None, *, cell_line_id=None):
     """Cross-well sampling is allowed; cross-file/plate/line sampling is impossible."""
     target = next(w for w in targets(backed, cfg) if w.sample == sample)
     control = (next(w for w in backed.control_wells if w.sample == control_sample)
                if control_sample is not None else backed.control_wells[index % len(backed.control_wells)])
-    return build_example(backed, control, target, cfg.n_control, cfg.n_target, rng)
+    return build_example(backed, control, target, cfg.n_control, cfg.n_target, rng,
+                         cell_line_id=cell_line_id)
 
 
 def class_rotation_units(plan, cfg, rng, sampler_state):

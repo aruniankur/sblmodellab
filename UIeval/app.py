@@ -90,6 +90,8 @@ st.sidebar.divider()
 live = st.sidebar.toggle("Live updates", value=True, key="live_updates")
 interval = st.sidebar.slider("Refresh interval (seconds)", 1, 10, 2, key="refresh_seconds")
 st.sidebar.button("Refresh now", width="stretch")
+points = st.sidebar.slider("Recent points to show", 10, 1000, 200, step=10, key="recent_points",
+                           help="Maximum recent backward passes per chart and in the log table.")
 window = st.sidebar.slider("Smoothing window (backward passes)", 1, 250, 50, key="smooth_window")
 axis = st.sidebar.radio("Horizontal axis", ["Backward pass", "Optimizer step"], key="chart_axis")
 st.sidebar.caption("Read-only dashboard. Training continues independently when you close this page.")
@@ -151,18 +153,28 @@ def render_live():
         with filters[2]:
             lines = selected_values("Cell lines", frame.cell_line.dropna().astype(str).unique() if "cell_line" in frame else [], f"{selection}:lines")
     view = filter_frame(frame, epochs=epochs, plates=plates, lines=lines)
-    st.caption(f"{len(view):,} of {len(frame):,} complete records shown · {view['file'].nunique() if 'file' in view else '—'} files")
     if view.empty:
         st.info("No rows match these filters. Clear one or more selections.")
         return
+    recent = view.tail(points)
+    st.caption(f"{len(view):,} of {len(frame):,} complete records match filters · Showing latest {len(recent):,}")
     labels = ["Loss", "Gradients", "Performance", "Compare runs", "Run details", "Log table"]
     loss_tab, grad_tab, perf_tab, compare_tab, details_tab, logs_tab = st.tabs(labels)
     revision = str(run.resolve())
+    view_revision = f"{revision}:{axis}:{points}:{epochs}:{plates}:{lines}"
     with loss_tab:
         st.subheader("Expression loss")
-        st.plotly_chart(metric_chart(view, ["loss"], axis=axis, window=window, revision=revision + ':loss',
-                                    raw=True, y_title="Expression loss"), width="stretch", key="loss_plot")
-        st.caption("Faint line: individual backward passes. Bright line: rolling mean across sampled experiments; this is not a fixed evaluation set.")
+        loss_labels = {"loss": "Model loss", "t_mean_loss": "Target mean loss", "i_mean_loss": "DMSO mean loss"}
+        loss_columns = ["loss"] + [column for column in ("t_mean_loss", "i_mean_loss")
+                                   if column in recent and recent[column].map(finite).any()]
+        st.plotly_chart(metric_chart(view, loss_columns, axis=axis, window=window, limit=points,
+                                     revision=view_revision + ':loss', labels=loss_labels,
+                                     raw=True, y_title="Expression loss"), width="stretch", key="loss_plot")
+        if window > 1:
+            st.caption("Faint lines show individual backward passes. Bright lines show rolling means.")
+        if len(loss_columns) > 1:
+            st.caption("Target mean predicts each gene from its mean in the sampled target cells. "
+                       "DMSO mean uses the mean from the input control cells.")
         st.subheader("Completed-epoch scores · entire run")
         if scores.empty:
             st.info("Epoch training/probe scores will appear after the first epoch completes.")
@@ -176,7 +188,7 @@ def render_live():
         if not available:
             st.info("This run has no gradient columns.")
         else:
-            if not view[available].apply(lambda c: c.map(finite)).all().all():
+            if not recent[available].apply(lambda c: c.map(finite)).all().all():
                 st.warning("Some gradient values are missing or non-finite; charts omit those values.")
             defaults = [c for c in ("grad_total", "grad_gene_embedding", "grad_conc_emb", "grad_coordi_layer") if c in available]
             module_key = f"{selection}:gradient_modules"
@@ -187,10 +199,13 @@ def render_live():
             modules = st.multiselect("Gradient series", available, key=module_key)
             logarithmic = st.toggle("Logarithmic gradient axis", value=True, key=f"{selection}:grad_log")
             if modules:
-                st.plotly_chart(metric_chart(view, modules, axis=axis, window=window, revision=revision + ':grad',
-                                            median=True, log=logarithmic, y_title="Gradient norm · rolling median"),
+                st.plotly_chart(metric_chart(view, modules, axis=axis, window=window, limit=points,
+                                             revision=view_revision + ':grad', median=True, log=logarithmic,
+                                             y_title="Gradient norm · rolling median"),
                                 width="stretch", key="gradient_plot")
-                summary = pd.DataFrame({"Latest": view[modules].iloc[-1], "Median": view[modules].median(), "Maximum": view[modules].max()})
+                gradients = recent[modules].replace([float("inf"), float("-inf")], float("nan"))
+                summary = pd.DataFrame({"Latest": gradients.iloc[-1], "Median": gradients.median(),
+                                        "Maximum": gradients.max()})
                 st.dataframe(summary, width="stretch")
             st.caption("Norms describe each backward pass before clipping. The optimizer clips accumulated gradients; these columns cannot give the actual clipping rate. Log axes omit zero values.")
     with perf_tab:
@@ -198,12 +213,12 @@ def render_live():
         left, right = st.columns(2)
         with left:
             if "seconds" in view:
-                st.plotly_chart(metric_chart(view, ["seconds"], axis=axis, window=window, revision=revision + ':time',
+                st.plotly_chart(metric_chart(view, ["seconds"], axis=axis, window=window, limit=points, revision=view_revision + ':time',
                                             median=True, raw=True, y_title="Seconds per backward pass"),
                                 width="stretch", key="timing_plot")
         with right:
             if "peak_vram_gb" in view:
-                st.plotly_chart(metric_chart(view, ["peak_vram_gb"], axis=axis, window=1, revision=revision + ':memory',
+                st.plotly_chart(metric_chart(view, ["peak_vram_gb"], axis=axis, window=1, limit=points, revision=view_revision + ':memory',
                                             y_title="Peak allocated GPU memory · GB"),
                                 width="stretch", key="memory_plot")
         st.caption("Memory is the recorded peak allocated during each backward pass, not live GPU utilization. Timing follows the training log's measurement scope.")
@@ -221,9 +236,11 @@ def render_live():
                 signatures.add((other_config.get("model_type"), other_info.get("model", {}).get("n_genes"), other_config.get("scale_exponent", .5), other_config.get("mode")))
             if metric == "loss" and len(signatures) > 1:
                 st.warning("These runs differ in target type, gene count, loss scaling or training mode. Their loss values are not a direct quality ranking.")
-            st.plotly_chart(comparison_chart(comparison_data, metric=metric, window=window, axis=axis, revision=revision + ':comparison'),
+            st.plotly_chart(comparison_chart(comparison_data, metric=metric, window=window, axis=axis,
+                                             limit=points, revision=f"{revision}:{axis}:{points}:{metric}:{comparisons}"),
                             width="stretch", key="comparison_plot")
-            st.caption("Comparisons use complete runs, independent of the selected run's filters. Matching gene panels, targets and evaluation data are needed for fair comparisons.")
+            st.caption("Each curve shows the latest points from its run, independent of the selected run's filters. "
+                       "Matching gene panels, targets and evaluation data are needed for fair comparisons.")
     with details_tab:
         st.subheader("Architecture and run settings")
         model = info.get("model", {})
@@ -248,8 +265,8 @@ def render_live():
             st.caption(note)
     with logs_tab:
         st.subheader("Logged backward passes")
-        st.caption("Latest 1,000 matching records. This table does not edit the training log.")
-        st.dataframe(view.tail(1000), hide_index=True, width="stretch", height=450)
+        st.caption(f"Latest {len(recent):,} matching records. The CSV retains the full history.")
+        st.dataframe(recent, hide_index=True, width="stretch", height=450)
 
 
 render_live()

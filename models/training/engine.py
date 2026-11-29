@@ -58,7 +58,9 @@ def evaluate(model, store, plan, cfg, device, cache):
                 backed = checked_file(cache, record, plan)
                 wells = targets(backed, cfg)
                 picks = rng.permutation(len(wells))[:min(cfg.batches_per_unit, len(wells))]
-                examples = [sample_example(backed, wells[int(pick)].sample, cfg, rng, index)
+                cell_line_id = plan.cell_line_ids[record["cell_line"]]
+                examples = [sample_example(backed, wells[int(pick)].sample, cfg, rng, index,
+                                           cell_line_id=cell_line_id)
                             for index, pick in enumerate(picks)]
                 for offset in range(0, len(examples), cfg.batch_size):
                     losses.extend(losses_for_batch(model, examples[offset:offset + cfg.batch_size],
@@ -77,7 +79,9 @@ def dry_run(cfg):
         record = next(r for r in plan.files if r["cell_line"] in plan.train_lines)
         backed = cache.get(record["path"])
         wells = targets(backed, cfg)
-        examples = [sample_example(backed, well.sample, cfg, np.random.default_rng(cfg.seed + i), i)
+        cell_line_id = plan.cell_line_ids[record["cell_line"]]
+        examples = [sample_example(backed, well.sample, cfg, np.random.default_rng(cfg.seed + i), i,
+                                   cell_line_id=cell_line_id)
                     for i, well in enumerate(wells[:cfg.batch_size])]
         print(f"Usable files: {len(plan.files)}; train lines: {len(plan.train_lines)}; held out: {plan.val_lines}")
         print(f"B={len(examples)}; genes={plan.n_genes}; control={tuple(torch.stack([e.control for e in examples]).shape)}; "
@@ -158,7 +162,7 @@ def train(cfg=None, *, resume="", additional_epochs=None, grad_clip=None, batch_
         rng = np.random.default_rng(cfg.seed)
         store = load_chemistry(cfg)
         chem_dim = store.dim + 1 if store is not None else None
-        model = create_model(cfg, plan.n_genes, chem_dim).to(device)
+        model = create_model(cfg, plan.n_genes, chem_dim, num_cell_lines=len(plan.cell_line_ids)).to(device)
         optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
         if state is not None:
             model.load_state_dict(state["model"])
@@ -171,12 +175,9 @@ def train(cfg=None, *, resume="", additional_epochs=None, grad_clip=None, batch_
                            "uses_attention_stack": cfg.model_type == "full",
                            "normalization": cfg.normalization,
                            "attention_normalization": cfg.attention_normalization if cfg.model_type == "full" else False,
-                           "legacy_attention_norms": cfg.legacy_attention_norms if cfg.model_type == "full" else False,
-                           "chem_skip_gate": cfg.chem_skip_gate if cfg.model_type == "full" else False,
-                           "chem_skip_init": cfg.chem_skip_init if cfg.model_type == "full" and cfg.chem_skip_gate else None,
+                           "chemical_context_scale": model.layers[0].chem_gate if cfg.model_type == "full" else None,
                            "chem_ffn_residual": cfg.chem_ffn_residual if cfg.model_type == "full" else False,
                            "ffn_multiplier": cfg.ffn_multiplier if cfg.model_type == "full" else None,
-                           "joint_normalization": cfg.joint_normalization if cfg.model_type == "full" else False,
                            "gene_residual": cfg.gene_residual,
                            "gene_statistics": list(GENE_STAT_NAMES) if cfg.gene_statistics else []},
                     device=str(device), target_epochs=cfg.epochs,
@@ -233,6 +234,7 @@ def train(cfg=None, *, resume="", additional_epochs=None, grad_clip=None, batch_
                       desc=f"Epoch {progress['epoch'] + 1} backward passes", unit="pass", leave=False) as bar:
                 for unit in remaining:
                     backed = checked_file(cache, unit, plan)
+                    cell_line_id = plan.cell_line_ids[unit["cell_line"]]
                     optimizer.zero_grad(set_to_none=True)
                     count = len(unit["samples"])
                     if not cfg.accumulate_batches and count > cfg.batch_size:
@@ -245,7 +247,8 @@ def train(cfg=None, *, resume="", additional_epochs=None, grad_clip=None, batch_
                         samples = unit["samples"][offset:offset + cfg.batch_size]
                         examples = [sample_example(backed, sample, cfg, rng, offset + index,
                                     control_sample=(unit["selected_controls"][offset + index]
-                                                    if "selected_controls" in unit else None))
+                                                    if "selected_controls" in unit else None),
+                                    cell_line_id=cell_line_id)
                                     for index, sample in enumerate(samples)]
                         size = len(examples)
                         previous = ({name: p.grad.detach().clone() for name, p in model.named_parameters()
@@ -318,9 +321,6 @@ def train(cfg=None, *, resume="", additional_epochs=None, grad_clip=None, batch_
                                    label: score, "seconds": time.perf_counter() - epoch_start,
                                    "optimizer_step": progress["optimizer_step"],
                                    "backward_pass": progress["backward_pass"]})
-            if cfg.model_type == "full" and cfg.chem_skip_gate:
-                info["epochs"][-1]["chem_skip_gates"] = [
-                    float(layer.chem_skip_gate_logit.detach().sigmoid()) for layer in model.layers]
             improved = score is not None and (progress["best_score"] is None or score < progress["best_score"])
             if improved:
                 progress["best_score"] = score

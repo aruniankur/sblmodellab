@@ -19,7 +19,7 @@ class ChemicalFFNResidualTests(unittest.TestCase):
             block.chem_ffn[2].bias.zero_()
         before, after = [], []
         h1 = block.chem_ffn.register_forward_pre_hook(lambda m, args: before.append(args[0]))
-        h2 = block.chem_ffn_norm.register_forward_pre_hook(lambda m, args: after.append(args[0]))
+        h2 = block.gene_attn_norm.register_forward_pre_hook(lambda m, args: after.append(args[0][..., 16:]))
         x, chem = torch.randn(1, 5, 16), torch.randn(1, 3, 16)
         block(x, chem)
         torch.testing.assert_close(after[-1], before[-1])
@@ -33,12 +33,12 @@ class ChemicalFFNResidualTests(unittest.TestCase):
         h2.remove()
 
     def test_schema_five_preserves_old_forward_and_schema_six_requires_flag(self):
-        cfg = TrainingConfig(dim=16, conc_dim=4, heads=2, layers=1, dropout=0,
-                             chem_ffn_residual=False)
+        cfg = TrainingConfig(model_type="control", dim=16, conc_dim=4, heads=2, layers=1, dropout=0,
+                             chem_ffn_residual=False, normalization="none")
         original = create_model(cfg, 7, 5).eval()
         config = cfg.to_dict()
         config.pop("chem_ffn_residual")
-        args = (torch.rand(1, 7, 8), torch.rand(1, 3, 5), torch.rand(1, 2, 2))
+        args = (torch.rand(1, 7, 8), torch.rand(1, 2, 2))
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "last.pt"
             torch.save(dict(schema_version=5, config=config, model=original.state_dict()), path)
