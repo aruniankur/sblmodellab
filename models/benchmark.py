@@ -1,22 +1,19 @@
-"""Benchmark one user configuration with exactly ten real training updates."""
+"""Benchmark one user configuration with exactly four real training updates."""
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime
 from pathlib import Path
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_RESULTS = Path(__file__).resolve().parent / "benchmark_results"
-STEPS = 10
+STEPS = 4
 
 
 def isolated_trial(cfg, options, timeout):
@@ -79,7 +76,7 @@ def report_text(cfg, row):
         return "N/A" if value is None else f"{value:.4f}{suffix}"
 
     return "\n".join([
-        "Ten-step training benchmark",
+        "Four-step training benchmark",
         f"Status: {row['status']} | completed: {row.get('completed_steps', 0)}/{STEPS} steps",
         f"File: {cfg.file}",
         f"Model: {cfg.model_type} | heads: {cfg.heads} | head dim: {cfg.head_dim} | "
@@ -101,40 +98,15 @@ def report_text(cfg, row):
     ]) + "\n"
 
 
-def benchmark(cfg, *, output, timeout=1800.):
-    from models.training.checkpoints import write_json
-
+def benchmark(cfg, *, timeout=1800.):
+    """Run four steps and print results without saving report files."""
     cfg.validate()
     if cfg.accumulate_batches:
         raise ValueError("Benchmark requires one optimizer update per batch")
     if timeout <= 0:
         raise ValueError("timeout must be positive")
-    output = Path(output)
-    output.mkdir(parents=True, exist_ok=False)
-    info = {"created": datetime.now().isoformat(timespec="seconds"), "status": "running",
-            "config": cfg.to_dict(), "steps": STEPS, "warmup": 0}
-    write_json(output / "summary.json", info)
-    try:
-        row = isolated_trial(cfg, dict(steps=STEPS, warmup=0, max_vram_fraction=1., progress=True), timeout)
-    except KeyboardInterrupt:
-        info["status"] = "interrupted"
-        write_json(output / "summary.json", info)
-        raise
-    info.update(status=row["status"], result=row)
-    write_json(output / "summary.json", info)
-    flat = {key: value for key, value in row.items() if not isinstance(value, (list, dict))}
-    with (output / "results.csv").open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=list(flat))
-        writer.writeheader()
-        writer.writerow(flat)
-    with (output / "steps.csv").open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(["step", "seconds", "loss"])
-        for index, (seconds, loss) in enumerate(zip(row.get("step_seconds", []), row.get("step_losses", [])), 1):
-            writer.writerow([index, seconds, loss])
-    report = report_text(cfg, row)
-    (output / "report.txt").write_text(report, encoding="utf-8")
-    print("\n" + report + f"Reports saved to: {output.resolve()}")
+    row = isolated_trial(cfg, dict(steps=STEPS, warmup=0, max_vram_fraction=1., progress=True), timeout)
+    print("\n" + report_text(cfg, row))
     return row
 
 
@@ -153,7 +125,6 @@ def parse_args(argv=None):
         parser.add_argument(f"--{flag}", type=int, default=default)
     parser.add_argument("--atom-cache")
     parser.add_argument("--timeout", type=float, default=1800., help="Worker timeout in seconds, including setup")
-    parser.add_argument("--out", help="New report folder")
     return parser, parser.parse_args(argv)
 
 
@@ -187,11 +158,10 @@ def main(argv=None):
         cfg.validate()
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
-    output = Path(args.out) if args.out else DEFAULT_RESULTS / f"benchmark_{datetime.now():%Y%m%d_%H%M%S_%f}"
     print(f"Selected file: {cfg.file}\nRunning exactly {STEPS} training steps; benchmark weights are discarded.")
     if cfg.model_type == "control":
         print("Control model has no layer stack; the layers setting has no effect.")
-    row = benchmark(cfg, output=output, timeout=args.timeout)
+    row = benchmark(cfg, timeout=args.timeout)
     if row.get("completed_steps") != STEPS:
         raise SystemExit(1)
 

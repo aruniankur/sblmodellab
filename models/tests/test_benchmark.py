@@ -39,9 +39,9 @@ class BenchmarkTests(unittest.TestCase):
 
     def test_full_worker_performs_training(self):
         with patch("models.training.capacity.load_chemistry", return_value=fixtures.FakeChemistry()):
-            result = run_trial(self.config(model_type="full", accumulate_batches=False), steps=10, warmup=0)
+            result = run_trial(self.config(model_type="full", accumulate_batches=False), steps=4, warmup=0)
         self.assertIn(result["status"], ("fits", "tight", "cpu_completed"), result)
-        self.assertEqual(result["completed_steps"], 10)
+        self.assertEqual(result["completed_steps"], 4)
         self.assertGreater(result["grad_total"], 0)
 
     def test_timeout_kills_worker(self):
@@ -61,41 +61,35 @@ class BenchmarkTests(unittest.TestCase):
                 isolated_trial(self.config(), {}, 1)
         process.kill.assert_called_once()
 
-    def test_ten_real_steps_and_reports(self):
-        output = self.fixture.root / "report"
-        # Run the actual training worker in-process to keep this fixture portable.
+    def test_four_real_steps_without_saved_reports(self):
+        before = set(self.fixture.root.rglob("*"))
         with patch("models.benchmark.isolated_trial",
                    side_effect=lambda cfg, options, timeout: run_trial(cfg, **options)) as worker:
-            row = benchmark(self.config(accumulate_batches=False), output=output)
+            row = benchmark(self.config(accumulate_batches=False))
         self.assertEqual(worker.call_args.args[1]["warmup"], 0)
-        self.assertEqual(worker.call_args.args[1]["steps"], 10)
-        self.assertEqual(row["completed_steps"], 10, row)
-        self.assertEqual(len(row["step_seconds"]), 10)
+        self.assertEqual(worker.call_args.args[1]["steps"], 4)
+        self.assertEqual(row["completed_steps"], 4, row)
+        self.assertEqual(len(row["step_seconds"]), 4)
         self.assertAlmostEqual(row["training_seconds"], sum(row["step_seconds"]))
         self.assertEqual(row["micro_batches_per_unit"], 1)
-        self.assertTrue((output / "report.txt").is_file())
-        self.assertEqual(json.loads((output / "summary.json").read_text())["steps"], 10)
-        with (output / "steps.csv").open(newline="") as fh:
-            self.assertEqual(len(list(csv.DictReader(fh))), 10)
-        with self.assertRaises(FileExistsError):
-            benchmark(self.config(accumulate_batches=False), output=output)
+        self.assertEqual(set(self.fixture.root.rglob("*")), before)
 
     def test_progress_tracks_completed_updates(self):
         with patch("models.training.capacity.tqdm") as tqdm:
-            result = run_trial(self.config(accumulate_batches=False), steps=10, warmup=0, progress=True)
-        self.assertEqual(result["completed_steps"], 10, result)
-        self.assertEqual(tqdm.call_args.kwargs["total"], 10)
+            result = run_trial(self.config(accumulate_batches=False), steps=4, warmup=0, progress=True)
+        self.assertEqual(result["completed_steps"], 4, result)
+        self.assertEqual(tqdm.call_args.kwargs["total"], 4)
         self.assertFalse(tqdm.call_args.kwargs["disable"])
-        self.assertEqual(tqdm.return_value.update.call_count, 10)
+        self.assertEqual(tqdm.return_value.update.call_count, 4)
         tqdm.return_value.close.assert_called_once()
 
-    def test_failure_is_reported(self):
-        output = self.fixture.root / "oom_report"
+    def test_failure_is_printed(self):
         with patch("models.benchmark.isolated_trial", return_value={
-                "status": "oom", "completed_steps": 3, "reason": "out of memory"}):
-            benchmark(self.config(accumulate_batches=False), output=output)
-        self.assertIn("3/10", (output / "report.txt").read_text())
-        self.assertEqual(json.loads((output / "summary.json").read_text())["status"], "oom")
+                "status": "oom", "completed_steps": 3, "reason": "out of memory"}), \
+                patch("builtins.print") as printed:
+            benchmark(self.config(accumulate_batches=False))
+        self.assertIn("3/4", printed.call_args.args[0])
+        self.assertIn("out of memory", printed.call_args.args[0])
 
     def test_selects_usable_real_file(self):
         cfg = self.config()
@@ -105,7 +99,7 @@ class BenchmarkTests(unittest.TestCase):
     def test_launcher_selects_file_before_single_mode_validation(self):
         from models.benchmark import main
         with patch("models.run.check_environment", return_value="off"), \
-                patch("models.benchmark.benchmark", return_value={"completed_steps": 10}) as run:
+                patch("models.benchmark.benchmark", return_value={"completed_steps": 4}) as run:
             main(["--model", "control", "--root", str(self.fixture.data),
                   "--heads", "2", "--head-dim", "8", "--batch-size", "2", "--layers", "1",
                   "--min-cells", "2"])

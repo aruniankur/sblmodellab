@@ -181,7 +181,7 @@ optimizer updates per invocation; `--max-units-per-epoch` caps sampled units.
 | `training/engine.py` | Shared optimization loop and evaluation |
 | `training/metrics.py` | Module gradient metrics and one CSV writer |
 | `training/checkpoints.py` | Run naming, atomic saves, metadata, RNG restoration |
-| `benchmark.py`, `training/capacity.py` | Ten-step configuration benchmark and isolated training worker |
+| `benchmark.py`, `training/capacity.py` | Four-step configuration benchmark and isolated training worker |
 | `model_flow.mmd` | Current full/control architecture and training flow |
 | `tests/test_training.py` | Synthetic-data sampling, training and resume tests |
 
@@ -200,7 +200,7 @@ The supplied coordinates are expression-derived inputs. A reconstruction probe
 checks fitting at known coordinates; it does not demonstrate prediction at
 unknown coordinates or prove that the chemical branch is being used.
 
-## Ten-step training benchmark
+## Four-step training benchmark
 
 ```powershell
 python models/benchmark.py
@@ -215,26 +215,20 @@ For a non-interactive configuration:
 python models/benchmark.py --file plate6_CVCL_1125.h5ad --heads 8 --head-dim 64 --batch-size 2 --layers 1
 ```
 
-One isolated worker performs exactly **10 optimizer updates**, with no additional
+One isolated worker performs exactly **4 optimizer updates**, with no additional
 warmup updates. Each update uses the requested batch size, real cells and all genes,
 and the existing forward/backward/gradient-metrics/clipping/AdamW path. A sampled
-batch is reused for all ten updates; wells are sampled with replacement when fewer
+batch is reused for all four updates; wells are sampled with replacement when fewer
 eligible wells exist than the requested batch size. Weights are discarded.
 
-Reports are saved in `models/benchmark_results/benchmark_<timestamp>/`:
-
-- `report.txt`: readable settings, completed steps, time, parameters, loss and VRAM.
-- `summary.json`: configuration and detailed worker results.
-- `results.csv`: one result row.
-- `steps.csv`: duration and loss for each completed update.
-
+Results print only in the terminal; no report directory or report files are saved.
+Live tqdm progress shows completed steps, loss, step time, elapsed time and ETA.
 Training time includes the first update and optimizer-state allocation. Data setup
 and worker wall time are reported separately. Peak allocated/reserved VRAM includes
-model setup and training and uses decimal GB. `--out` selects a new report directory;
-existing directories are never overwritten. `--timeout` defaults to 1800 seconds,
+model setup and training and uses decimal GB. `--timeout` defaults to 1800 seconds,
 including worker startup and data loading. OOM, numerical errors, and timeouts are
-reported as failures, with a nonzero exit code if ten steps did not complete.
-A killed or timed-out worker cannot return partial step measurements.
+printed as failures, with a nonzero exit code if four steps did not complete.
+Temporary subprocess request/result files are removed automatically.
 
 Use `--amp`, `--query-chunk`, `--readout-chunk`, `--n-control`, `--n-target`,
 `--min-cells`, `--normalization` and `--no-gene-stats` to match your training setup.
@@ -340,7 +334,7 @@ training also requires the saved data paths to be available on the destination.
 
 ### Gene embedding residual
 
-New runs in both architectures use `LayerNorm(merger(features) + gene_embeddings)`. This adds an identity gradient path without changing parameter counts. `--no-gene-residual` disables it for controlled comparisons. Schema 1–3 checkpoints keep the residual disabled when the setting is absent; resuming preserves their saved architecture. Schema 4 introduced this setting; current checkpoints use schema 10.
+New runs in both architectures use `LayerNorm(merger(features) + gene_embeddings)`. This adds an identity gradient path without changing parameter counts. `--no-gene-residual` disables it for controlled comparisons. Schema 1Ã¢â‚¬â€œ3 checkpoints keep the residual disabled when the setting is absent; resuming preserves their saved architecture. Schema 4 introduced this setting; current checkpoints use schema 10.
 
 
 ### Training mean-loss comparisons
@@ -406,7 +400,7 @@ model configuration. Passing a small local test does not certify 48-GB fit.
 New full-model blocks apply LayerNorm only to the chemical FFN update and
 post-residual gene FFN update. Projected chemical/gene Q, K and V are not
 normalized; the query-input norm is also removed. Parent-model normalization
-is unchanged. Start a new run to use this architecture. Resuming schema 1–10
+is unchanged. Start a new run to use this architecture. Resuming schema 1Ã¢â‚¬â€œ10
 checkpoints preserves their original normalization and optimizer parameter order
 through the compatibility-only `legacy_attention_norms` setting.
 
@@ -437,7 +431,7 @@ Class/drug/well rotation counts are saved in `progress.sampler_state`, together
 with the planned epoch units and their execution cursor. Counts describe planned
 exposure, including pending units; completed exposure can be read from the CSV.
 Each `batch_samples` entry includes its chemical class and actual control well.
-Existing schema 1–11 resumes retain their original sampler. Single-file and
+Existing schema 1Ã¢â‚¬â€œ11 resumes retain their original sampler. Single-file and
 control-model schedules remain unchanged. `passes_per_cell_line` and
 `batches_per_unit` no longer set the new full training epoch size; the latter
 still determines the fixed validation well count. Validation inputs are unchanged.

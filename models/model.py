@@ -1,19 +1,4 @@
-"""Chemical perturbation model for coordinate-conditioned gene expression.
-
-Combines control-derived co-expression context, chemical cross-attention,
-gene self-attention and a coordinate-conditioned expression readout.
-
-Shapes used throughout
-----------------------
-B   : batch size (one well = one plate x drug x dose)
-G   : number of genes
-C   : number of cells
-Nc  : number of chemicals (drug features per well)
-F   : chemical feature width (``chem_dim``)
-dim : model width
-conc_dim : concentration / co-expression bottleneck width
-d   : per-head width (``dim // num_heads``)
-"""
+"""Chemical perturbation model for coordinate-conditioned gene expression."""
 
 import math
 
@@ -28,55 +13,28 @@ else:
     from .expression_features import NUM_GENE_STATS, gene_expression_statistics
 
 
-def _chunked_sdpa(
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: torch.Tensor,
-    attn_mask: torch.Tensor | None = None,
-    dropout_p: float = 0.0,
-    scale: float | None = None,
-    query_chunk: int | None = None,
+def _coexpression_attention(
+    profiles: torch.Tensor,
+    embeddings: torch.Tensor,
+    query_chunk: int | None,
 ) -> torch.Tensor:
-    """``scaled_dot_product_attention`` with the query axis optionally split.
+    """Mix gene embeddings using cosine similarity over normalized cell profiles."""
+    def attend(queries, keys, values):
+        return F.scaled_dot_product_attention(queries, keys, values, scale=10)
 
-    Splitting the query axis is mathematically exact: every query row attends to
-    the same full key/value set, so only the peak size of the
-    ``(B, heads, L, S)`` score tensor changes. It exists because with
-    ``num_of_genes = 50266`` the built-in kernels fall back to the math backend
-    for a wide query/key embedding (``head_dim = num_control_cells``), which
-    materialises ~40 GB of scores. Each chunk is re-computed in the backward
-    pass, so memory stays at one chunk instead of one per chunk.
+    if query_chunk is None or profiles.shape[-2] <= query_chunk:
+        return attend(profiles, profiles, embeddings)
 
-    ``query_chunk=None`` (the default) is the original unmodified code path.
-    """
-    if query_chunk is None or query.shape[-2] <= query_chunk:
-        return F.scaled_dot_product_attention(
-            query,
-            key,
-            value,
-            attn_mask=attn_mask,
-            dropout_p=dropout_p,
-            scale=scale,
-        )
-
-    def _attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-        return F.scaled_dot_product_attention(
-            q, k, v, attn_mask=attn_mask, dropout_p=dropout_p, scale=scale
-        )
-
-    needs_grad = torch.is_grad_enabled() and any(
-        t.requires_grad for t in (query, key, value)
-    )
-
-    pieces = []
-    for start in range(0, query.shape[-2], query_chunk):
-        query_piece = query[..., start : start + query_chunk, :]
+    # Recompute each score chunk during backward to limit peak memory.
+    needs_grad = torch.is_grad_enabled() and (profiles.requires_grad or embeddings.requires_grad)
+    outputs = []
+    for queries in profiles.split(query_chunk, dim=-2):
         if needs_grad:
-            pieces.append(checkpoint(_attend, query_piece, key, value, use_reentrant=False))
+            output = checkpoint(attend, queries, profiles, embeddings, use_reentrant=False)
         else:
-            pieces.append(_attend(query_piece, key, value))
-
-    return torch.cat(pieces, dim=-2)
+            output = attend(queries, profiles, embeddings)
+        outputs.append(output)
+    return torch.cat(outputs, dim=-2)
 
 
 class ExternalPerturbAttention(nn.Module):
@@ -125,7 +83,9 @@ class ExternalPerturbAttention(nn.Module):
         self.use_chem_ffn_residual = chem_ffn_residual
 
         # FFN norms remain; projected Q/K/V norms exist only for old checkpoints.
-        norm = lambda: nn.LayerNorm(dim) if normalization and attention_normalization else nn.Identity()
+        def norm():
+            return nn.LayerNorm(dim) if normalization and attention_normalization else nn.Identity()
+
         self.legacy_attention_norms = legacy_attention_norms
         if legacy_attention_norms:
             # Preserve historical registration order for saved AdamW slots.
@@ -162,7 +122,7 @@ class ExternalPerturbAttention(nn.Module):
 
     def split_heads(self, x: torch.Tensor) -> torch.Tensor:
         """(B, T, dim) -> (B, num_heads, T, head_dim)."""
-        batch, tokens, channels = x.shape
+        batch, tokens, _ = x.shape
         x = x.view(batch, tokens, self.num_heads, self.head_dim)
         return x.transpose(1, 2)
 
@@ -191,14 +151,10 @@ class ExternalPerturbAttention(nn.Module):
             keys = self.chem_k_norm(keys)
             values = self.chem_v_norm(values)
 
-        queries = self.split_heads(queries)
-        keys = self.split_heads(keys)
-        values = self.split_heads(values)
-
         chem_context = F.scaled_dot_product_attention(
-            queries,
-            keys,
-            values,
+            self.split_heads(queries),
+            self.split_heads(keys),
+            self.split_heads(values),
             attn_mask=attn_mask,
             dropout_p=attn_dropout,
         )
@@ -213,23 +169,17 @@ class ExternalPerturbAttention(nn.Module):
         joint_input = torch.cat([x, chem_context], dim=-1)
         if self.legacy_attention_norms:
             joint_input = self.joint_norm(joint_input)
-        qkv = self.kqv(joint_input)
-
-        # NOTE: chunk order is (k, q, v) exactly as in the notebook.
-        keys, queries, values = qkv.chunk(3, dim=-1)
+        # Preserve the key/query/value order used by saved weights.
+        keys, queries, values = self.kqv(joint_input).chunk(3, dim=-1)
         if self.legacy_attention_norms:
             keys = self.gene_k_norm(keys)
             queries = self.gene_q_norm(queries)
             values = self.gene_v_norm(values)
 
-        keys = self.split_heads(keys)
-        queries = self.split_heads(queries)
-        values = self.split_heads(values)
-
         gene_context = F.scaled_dot_product_attention(
-            queries,
-            keys,
-            values,
+            self.split_heads(queries),
+            self.split_heads(keys),
+            self.split_heads(values),
             dropout_p=attn_dropout,
         )
 
@@ -238,37 +188,11 @@ class ExternalPerturbAttention(nn.Module):
         if self.chem_skip_gate_logit is not None:
             gate = self.chem_skip_gate_logit.sigmoid().to(chem_context.dtype)
             gene_update = gene_update + gate * chem_context
-        gene_context = self.gene_ffn_norm(gene_update)
-
-        return gene_context
+        return self.gene_ffn_norm(gene_update)
 
 
 class PerturbationModel(nn.Module):
-    """Predicts per-(cell, gene) expression after a chemical perturbation.
-
-    Pipeline
-    --------
-    1. Co-expression context (part 1)
-       ``control_cell_line`` (B, G, C) is L2-normalised across the cell axis, so
-       every gene becomes a unit vector over its expression profile. A cosine
-       kernel (``scale=10``) between those unit vectors mixes the compressed
-       gene embeddings (``concise_emb``) with the embeddings of co-expressed
-       genes. Because the kernel is a plain Gram matrix over cells it is
-       invariant to cell ordering and to the number of cells.
-
-       Five per-gene statistics of the pre-L2 log-expression input are appended
-       directly at the merger, preserving expression magnitude information.
-       Add the original gene embeddings to its output before normalization.
-
-    2. Chemical conditioning (part 2)
-       The mixed gene states are refined by ``num_layers`` stacked
-       :class:`ExternalPerturbAttention` blocks, which cross-attend to the
-       chemical embeddings under ``chem_mask``.
-
-    3. Coordinate-conditioned readout (part 3)
-       Each cell's 2-D coordinate is concatenated with every gene state and fed
-       through a small MLP, yielding (B, C, G) predicted expression.
-    """
+    """Predict expression from control-cell profiles, chemical tokens, and cell coordinates."""
 
     def __init__(
         self,
@@ -327,9 +251,9 @@ class PerturbationModel(nn.Module):
         self.conc_emb = nn.Linear(dim, conc_dim)
 
         self.conc_ffn = nn.Sequential(
-            nn.Linear(conc_dim, dim ),
+            nn.Linear(conc_dim, dim),
             nn.GELU(),
-            nn.Linear(dim , conc_dim),
+            nn.Linear(dim, conc_dim),
         )
 
         self.merger = nn.Linear(dim + conc_dim + (NUM_GENE_STATS if gene_statistics else 0), dim)
@@ -356,18 +280,11 @@ class PerturbationModel(nn.Module):
         query_chunk: int | None = None,
         readout_chunk: int | None = None,
     ) -> torch.Tensor:
-        """control_cell_line: (B, G, C), chem: (B, Nc, F), cell_coordi: (B, C, 2).
+        """Predict (B, C_out, G) expression for the supplied cell coordinates.
 
-        ``Nc`` is "number of chemical tokens": either one pooled vector per drug
-        (``Nc = number of drugs``) or one vector per atom (``Nc = number of atoms``,
-        padded, with ``chem_mask`` marking the real atoms). Both are valid: the
-        stage-1 cross-attention only requires a key/value set.
-
-        ``query_chunk`` / ``readout_chunk`` are optional memory-only knobs and do
-        not change the result (see ``_chunked_sdpa``); ``None`` is the original
-        code path.
-
-        Returns (B, C, G) predicted expression.
+        Control profiles are (B, G, C_in), chemical tokens are (B, Nc, F),
+        and coordinates are (B, C_out, 2). The mask marks valid chemical tokens.
+        Query and readout chunks limit memory along the gene and cell axes.
         """
         # --- unit-normalise each gene's expression profile over the cell axis ---
         # Preserve magnitude summaries before the cosine pathway removes scale.
@@ -393,13 +310,8 @@ class PerturbationModel(nn.Module):
         # come from the learned embeddings, so the kernel measures co-expression.
         concise_gene_embeddings = self.conc_emb(gene_embeddings)
 
-        coexpression_context = _chunked_sdpa(
-            control_cell_line,
-            control_cell_line,
-            concise_gene_embeddings,
-            scale=10,
-            dropout_p=0,
-            query_chunk=query_chunk,
+        coexpression_context = _coexpression_attention(
+            control_cell_line, concise_gene_embeddings, query_chunk
         )
 
         coexpression_context = self.conc_ffn(coexpression_context)
@@ -424,44 +336,24 @@ class PerturbationModel(nn.Module):
         if self.legacy_attention_norms:
             gene_states = self.final_norm(gene_states)
 
-        # --- part 3: coordinate-conditioned readout ---
         if readout_chunk is None:
-            coords_expanded = cell_coordi.unsqueeze(2).expand(
-                -1, -1, gene_states.shape[1], -1
-            )
-            states_expanded = gene_states.unsqueeze(1).expand(
-                -1, cell_coordi.shape[1], -1, -1
-            )
+            return self._readout(cell_coordi, gene_states)
 
-            readout_features = torch.cat([coords_expanded, states_expanded], dim=-1)
+        needs_grad = torch.is_grad_enabled() and gene_states.requires_grad
+        outputs = []
+        for coords in cell_coordi.split(readout_chunk, dim=1):
+            if needs_grad:
+                output = checkpoint(self._readout, coords, gene_states, use_reentrant=False)
+            else:
+                output = self._readout(coords, gene_states)
+            outputs.append(output)
+        return torch.cat(outputs, dim=1)
 
-            predicted_expression = self.coordi_layer(readout_features).squeeze(-1)
-        else:
-            def _readout(coords: torch.Tensor, states: torch.Tensor) -> torch.Tensor:
-                coords_expanded = coords.unsqueeze(2).expand(
-                    -1, -1, states.shape[1], -1
-                )
-                states_expanded = states.unsqueeze(1).expand(
-                    -1, coords.shape[1], -1, -1
-                )
-                features = torch.cat([coords_expanded, states_expanded], dim=-1)
-                return self.coordi_layer(features).squeeze(-1)
-
-            needs_grad = torch.is_grad_enabled() and gene_states.requires_grad
-
-            pieces = []
-            for start in range(0, cell_coordi.shape[1], readout_chunk):
-                coords_piece = cell_coordi[:, start : start + readout_chunk]
-                if needs_grad:
-                    pieces.append(
-                        checkpoint(_readout, coords_piece, gene_states, use_reentrant=False)
-                    )
-                else:
-                    pieces.append(_readout(coords_piece, gene_states))
-
-            predicted_expression = torch.cat(pieces, dim=1)
-
-        return predicted_expression
+    def _readout(self, coords: torch.Tensor, gene_states: torch.Tensor) -> torch.Tensor:
+        coords = coords.unsqueeze(2).expand(-1, -1, gene_states.shape[1], -1)
+        states = gene_states.unsqueeze(1).expand(-1, coords.shape[1], -1, -1)
+        features = torch.cat([coords, states], dim=-1)
+        return self.coordi_layer(features).squeeze(-1)
 
 
 def perturbation_loss(
@@ -469,7 +361,7 @@ def perturbation_loss(
     target_expression: torch.Tensor,
     scale_exponent: float = 0.5,
 ) -> torch.Tensor:
-    """Sum-over-genes squared error, meaned over cells and batch, then scaled.
+    """Sum-over-genes squared error, averaged over cells and batch, then scaled.
 
     ``scale_exponent`` (``z`` in the notebook) divides the loss by
     ``num_genes ** z`` so the magnitude does not grow with the panel size.
@@ -482,48 +374,3 @@ def perturbation_loss(
     loss = loss.mean()  # mean across batch
 
     return loss / (num_genes**scale_exponent)
-
-
-# Backwards-compatible alias (the notebook uses the old, misspelled class name).
-pertubationmodel = PerturbationModel
-
-
-if __name__ == "__main__":
-    # Smoke test mirroring the notebook's demo cell.
-    torch.manual_seed(0)
-
-    batch, num_genes, num_cells = 2, 1000, 5
-    num_chemicals, chem_features = 10, 128
-
-    control_cell_line = torch.randn(batch, num_genes, 300)
-
-    chem = torch.randn(batch, num_chemicals, chem_features)
-    chem_conc = torch.randn(batch, 1).unsqueeze(1).expand(-1, num_chemicals, -1)
-    chem = torch.cat([chem, chem_conc], dim=-1)  # (B, Nc, chem_features + 1)
-
-    chem_mask = torch.tensor(
-        [
-            [1, 0, 1, 1, 0, 1, 0, 1, 1, 0],
-            [1, 1, 0, 0, 1, 1, 0, 1, 1, 0],
-        ],
-        dtype=torch.bool,
-    )[:, None, None, :]
-
-    cell_coordi = torch.randn(batch, num_cells, 2)
-    target_expression = torch.randn(batch, num_cells, num_genes)
-
-    model = PerturbationModel(
-        dim=256,
-        conc_dim=32,
-        num_heads=4,
-        num_layers=2,
-        num_of_genes=num_genes,
-        chem_dim=chem_features + 1,
-        cell_coordi_dim=2,
-    )
-
-    predicted_expression = model(control_cell_line, chem, cell_coordi, chem_mask)
-    loss = perturbation_loss(predicted_expression, target_expression, 0.75)
-
-    print("predicted_expression:", tuple(predicted_expression.shape))
-    print("loss:", loss.item())
