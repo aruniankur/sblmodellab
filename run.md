@@ -461,4 +461,4 @@ checkpointing saves VRAM by recomputing during backward.
 
 
 
-scp Aruni@10.171.14.143:C:\Users\Aruni\Documents\pertu\sblmodellab\models\trained_model_zips\model_20261127_202949_825123_full_export_20261128_105119_198206.zip "H:\mtp\Tahoe_100M_new\models\trained_model"
+scp Aruni@10.171.14.143:C:\Users\Aruni\Documents\pertu\sblmodellab\models\trained_model_zips\model_20261128_153114_513684_full_export_20261129_130037_628550.zip "H:\mtp\Tahoe_100M_new\models\trained_model"

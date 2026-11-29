@@ -51,7 +51,7 @@ def isolated_trial(cfg, options, timeout):
             raise
         if process.returncode != 0 or not result.is_file():
             return {**base, "status": "error", "wall_seconds": time.perf_counter() - start,
-                    "reason": f"Worker exit {process.returncode}: {(stderr or "See worker output above.")[-2000:]}"}
+                    "reason": f"Worker exit {process.returncode}: {(stderr or 'See worker output above.')[-2000:]}"}
         return {**base, **json.loads(result.read_text(encoding="utf-8")),
                 "wall_seconds": time.perf_counter() - start}
 
