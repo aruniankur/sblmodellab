@@ -36,7 +36,8 @@ def isolated_trial(cfg, options, timeout):
                    "--result", str(result)]
         start = time.perf_counter()
         process = subprocess.Popen(command, cwd=str(REPO_ROOT), stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+                                   # Inherit the terminal so worker tqdm updates are visible immediately.
+                                   stderr=None, text=True, encoding="utf-8", errors="replace")
         try:
             _, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -50,7 +51,7 @@ def isolated_trial(cfg, options, timeout):
             raise
         if process.returncode != 0 or not result.is_file():
             return {**base, "status": "error", "wall_seconds": time.perf_counter() - start,
-                    "reason": f"Worker exit {process.returncode}: {stderr[-2000:]}"}
+                    "reason": f"Worker exit {process.returncode}: {(stderr or "See worker output above.")[-2000:]}"}
         return {**base, **json.loads(result.read_text(encoding="utf-8")),
                 "wall_seconds": time.perf_counter() - start}
 
@@ -114,7 +115,7 @@ def benchmark(cfg, *, output, timeout=1800.):
             "config": cfg.to_dict(), "steps": STEPS, "warmup": 0}
     write_json(output / "summary.json", info)
     try:
-        row = isolated_trial(cfg, dict(steps=STEPS, warmup=0, max_vram_fraction=1.), timeout)
+        row = isolated_trial(cfg, dict(steps=STEPS, warmup=0, max_vram_fraction=1., progress=True), timeout)
     except KeyboardInterrupt:
         info["status"] = "interrupted"
         write_json(output / "summary.json", info)

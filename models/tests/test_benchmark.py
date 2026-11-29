@@ -80,6 +80,15 @@ class BenchmarkTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             benchmark(self.config(accumulate_batches=False), output=output)
 
+    def test_progress_tracks_completed_updates(self):
+        with patch("models.training.capacity.tqdm") as tqdm:
+            result = run_trial(self.config(accumulate_batches=False), steps=10, warmup=0, progress=True)
+        self.assertEqual(result["completed_steps"], 10, result)
+        self.assertEqual(tqdm.call_args.kwargs["total"], 10)
+        self.assertFalse(tqdm.call_args.kwargs["disable"])
+        self.assertEqual(tqdm.return_value.update.call_count, 10)
+        tqdm.return_value.close.assert_called_once()
+
     def test_failure_is_reported(self):
         output = self.fixture.root / "oom_report"
         with patch("models.benchmark.isolated_trial", return_value={

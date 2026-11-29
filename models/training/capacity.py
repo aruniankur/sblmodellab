@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from tqdm import tqdm
 
 from models.tahoe_data import BackedFile
 from models.training.checkpoints import write_json
@@ -20,7 +21,7 @@ from models.training.metrics import gradient_norms, parameter_counts
 from models.training.modeling import create_model, load_chemistry, losses_for_batch
 
 
-def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9):
+def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9, progress=False):
     """Measure complete optimizer units with the same accumulation/metrics as training.
 
     Warmup allocates AdamW state. Peak memory includes warmup and every measured
@@ -37,7 +38,7 @@ def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9):
               "model_type": cfg.model_type, "normalization": cfg.normalization, "gene_statistics": cfg.gene_statistics, "gene_residual": cfg.gene_residual, "status": "error", "completed_steps": 0,
               "seconds_per_unit": None, "peak_allocated_gb": 0., "peak_reserved_gb": 0.,
               "loss": None, "grad_total": None, "reason": ""}
-    model = optimizer = backed = None
+    model = optimizer = backed = bar = None
     times, step_losses = [], []
     try:
         if device.type == "cuda":
@@ -69,6 +70,8 @@ def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9):
         groups = parameter_counts(model)
         result["parameters"] = sum(groups.values())
         optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
+        bar = tqdm(total=steps, desc="Training benchmark", unit="step",
+                   disable=not progress, mininterval=0, dynamic_ncols=True)
         for step in range(warmup + steps):
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
@@ -98,6 +101,8 @@ def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9):
                 times.append(elapsed)
                 step_losses.append(float(np.mean(values)))
                 result["completed_steps"] += 1
+                bar.set_postfix(loss=f"{step_losses[-1]:.4f}", seconds=f"{elapsed:.2f}", refresh=False)
+                bar.update(1)
             result.update(loss=float(np.mean(values)), grad_total=norm)
         result["seconds_per_unit"] = float(np.mean(times))
         result["seconds_per_backward"] = result["seconds_per_unit"] / math.ceil(count / cfg.batch_size)
@@ -119,6 +124,8 @@ def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9):
     except Exception as exc:
         result.update(status="error", reason=f"{type(exc).__name__}: {exc}")
     finally:
+        if bar is not None:
+            bar.close()
         result.update(step_seconds=times, step_losses=step_losses,
                       training_seconds=float(sum(times)))
         if times:
