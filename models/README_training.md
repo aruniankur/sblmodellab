@@ -181,7 +181,7 @@ optimizer updates per invocation; `--max-units-per-epoch` caps sampled units.
 | `training/engine.py` | Shared optimization loop and evaluation |
 | `training/metrics.py` | Module gradient metrics and one CSV writer |
 | `training/checkpoints.py` | Run naming, atomic saves, metadata, RNG restoration |
-| `benchmark.py`, `training/capacity.py` | Range sweep and isolated training-capacity worker |
+| `benchmark.py`, `training/capacity.py` | Ten-step configuration benchmark and isolated training worker |
 | `model_flow.mmd` | Current full/control architecture and training flow |
 | `tests/test_training.py` | Synthetic-data sampling, training and resume tests |
 
@@ -200,54 +200,46 @@ The supplied coordinates are expression-derived inputs. A reconstruction probe
 checks fitting at known coordinates; it does not demonstrate prediction at
 unknown coordinates or prove that the chemical branch is being used.
 
-## Training capacity benchmark
+## Ten-step training benchmark
 
 ```powershell
 python models/benchmark.py
 ```
 
-Enter the number of heads, per-head dimension start/end/step, and layer start/end,
-then select a real H5AD file. Total width and bottleneck are derived for every shape.
-For a scriptable sweep:
+Enter heads, head dimension, batch size (wells per update), and layers. The script
+selects the first usable plate1..12 H5AD file automatically and prints its path.
+Total width is `heads * head_dim`; the concentration dimension is `head_dim`.
+For a non-interactive configuration:
 
 ```powershell
-python models/benchmark.py --file plate6_CVCL_1125.h5ad --heads 8 --head-dim-start 32 --head-dim-end 128 --head-dim-step 32 --layers-start 1 --layers-end 4
+python models/benchmark.py --file plate6_CVCL_1125.h5ad --heads 8 --head-dim 64 --batch-size 2 --layers 1
 ```
 
-Both ranges use inclusive bounds (the end is tested if aligned with the step).
-`--layers-step` defaults to 1. Heads default to 8 when prompted. For every
-candidate, `dim = heads * head_dim` and `conc_dim = head_dim`; neither total dim
-nor conc_dim is requested. There is no fixed cap on `head_dim`; candidates
-are checked against actual runtime and GPU memory capacity.
+One isolated worker performs exactly **10 optimizer updates**, with no additional
+warmup updates. Each update uses the requested batch size, real cells and all genes,
+and the existing forward/backward/gradient-metrics/clipping/AdamW path. A sampled
+batch is reused for all ten updates; wells are sampled with replacement when fewer
+eligible wells exist than the requested batch size. Weights are discarded.
 
-Each shape runs in a fresh subprocess using actual cells, all genes in the file,
-chemical tokens, the same chunk sizes and precision as training, and the full
-forward/backward/gradient-metrics/clipping/AdamW path. By default one warmup unit
-allocates optimizer state and two timed units are measured, each with up to two
-micro-batches. This measures a training unit rather than inference. Weights are
-discarded; it never saves a trained model or alters an existing run.
+Reports are saved in `models/benchmark_results/benchmark_<timestamp>/`:
 
-Reports go to `models/benchmark_results/benchmark_<timestamp>/results.csv` and
-`summary.json`, updated after each completed shape. `--out` selects a new report
-folder. The report includes parameters, loss, gradients, compute time, peak
-allocated/reserved GPU memory, and a result for every pair:
+- `report.txt`: readable settings, completed steps, time, parameters, loss and VRAM.
+- `summary.json`: configuration and detailed worker results.
+- `results.csv`: one result row.
+- `steps.csv`: duration and loss for each completed update.
 
-- `fits`: completed with the requested free-VRAM headroom (default 10%).
-- `tight`: completed but exceeds the memory budget; leave room before a long run.
-- `oom`: CUDA allocation failed.
-- `timeout`: the isolated process exceeded `--timeout` seconds (default 180),
-  including startup and data reading; this does not prove memory failure.
-- `nonfinite`, `invalid`, `error`: numerical, shape-validation or execution failure.
-- `cpu_completed`: training worked on CPU; this is not a GPU-capacity verdict.
+Training time includes the first update and optimizer-state allocation. Data setup
+and worker wall time are reported separately. Peak allocated/reserved VRAM includes
+model setup and training and uses decimal GB. `--out` selects a new report directory;
+existing directories are never overwritten. `--timeout` defaults to 1800 seconds,
+including worker startup and data loading. OOM, numerical errors, and timeouts are
+reported as failures, with a nonzero exit code if ten steps did not complete.
+A killed or timed-out worker cannot return partial step measurements.
 
-The summary reports the largest fitting per-head and total dimensions for each
-layer count. Result rows include heads, head_dim, dim and conc_dim.
-Use `--steps`, `--warmup`, `--timeout`, `--max-vram-fraction`, `--amp`,
-`--query-chunk`, `--readout-chunk` and sampling flags to match your intended run.
-A short benchmark on one file measures that workload; it is not a guarantee for
-all drug lengths, background GPU usage or a complete long training run.
-`--model control` is also supported, but layer counts have no effect there, so it
-runs one trial per head dimension rather than repeating identical architectures.
+Use `--amp`, `--query-chunk`, `--readout-chunk`, `--n-control`, `--n-target`,
+`--min-cells`, `--normalization` and `--no-gene-stats` to match your training setup.
+`--model control` is supported; layers have no effect for that architecture.
+One file and one sampled batch do not predict every workload in a full training run.
 
 ## Targeted hidden-state normalization
 
@@ -348,7 +340,7 @@ training also requires the saved data paths to be available on the destination.
 
 ### Gene embedding residual
 
-New runs in both architectures use `LayerNorm(merger(features) + gene_embeddings)`. This adds an identity gradient path without changing parameter counts. `--no-gene-residual` disables it for controlled comparisons. Schema 1–3 checkpoints keep the residual disabled when the setting is absent; resuming preserves their saved architecture. Schema 4 introduced this setting; current checkpoints use schema 10.
+New runs in both architectures use `LayerNorm(merger(features) + gene_embeddings)`. This adds an identity gradient path without changing parameter counts. `--no-gene-residual` disables it for controlled comparisons. Schema 1â€“3 checkpoints keep the residual disabled when the setting is absent; resuming preserves their saved architecture. Schema 4 introduced this setting; current checkpoints use schema 10.
 
 
 ### Training mean-loss comparisons
@@ -414,7 +406,7 @@ model configuration. Passing a small local test does not certify 48-GB fit.
 New full-model blocks apply LayerNorm only to the chemical FFN update and
 post-residual gene FFN update. Projected chemical/gene Q, K and V are not
 normalized; the query-input norm is also removed. Parent-model normalization
-is unchanged. Start a new run to use this architecture. Resuming schema 1–10
+is unchanged. Start a new run to use this architecture. Resuming schema 1â€“10
 checkpoints preserves their original normalization and optimizer parameter order
 through the compatibility-only `legacy_attention_norms` setting.
 
@@ -445,7 +437,7 @@ Class/drug/well rotation counts are saved in `progress.sampler_state`, together
 with the planned epoch units and their execution cursor. Counts describe planned
 exposure, including pending units; completed exposure can be read from the CSV.
 Each `batch_samples` entry includes its chemical class and actual control well.
-Existing schema 1–11 resumes retain their original sampler. Single-file and
+Existing schema 1â€“11 resumes retain their original sampler. Single-file and
 control-model schedules remain unchanged. `passes_per_cell_line` and
 `batches_per_unit` no longer set the new full training epoch size; the latter
 still determines the fixed validation well count. Validation inputs are unchanged.

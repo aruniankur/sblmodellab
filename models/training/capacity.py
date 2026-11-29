@@ -38,6 +38,7 @@ def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9):
               "seconds_per_unit": None, "peak_allocated_gb": 0., "peak_reserved_gb": 0.,
               "loss": None, "grad_total": None, "reason": ""}
     model = optimizer = backed = None
+    times, step_losses = [], []
     try:
         if device.type == "cuda":
             torch.cuda.empty_cache()
@@ -54,8 +55,8 @@ def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9):
         wells = targets(backed, cfg)
         if not wells or not backed.control_wells:
             raise ValueError("File needs DMSO context and eligible finite-coordinate target wells")
-        count = min(cfg.batches_per_unit if cfg.accumulate_batches else cfg.batch_size, len(wells))
-        picks = rng.permutation(len(wells))[:count]
+        count = cfg.batches_per_unit if cfg.accumulate_batches else cfg.batch_size
+        picks = rng.choice(len(wells), size=count, replace=count > len(wells))
         examples = [sample_example(backed, wells[int(pick)].sample, cfg, rng, index)
                     for index, pick in enumerate(picks)]
         result.update(n_genes=backed.n_vars, file=str(Path(cfg.file).resolve()),
@@ -68,7 +69,6 @@ def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9):
         groups = parameter_counts(model)
         result["parameters"] = sum(groups.values())
         optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
-        times = []
         for step in range(warmup + steps):
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
@@ -96,6 +96,7 @@ def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9):
             elapsed = time.perf_counter() - start
             if step >= warmup:
                 times.append(elapsed)
+                step_losses.append(float(np.mean(values)))
                 result["completed_steps"] += 1
             result.update(loss=float(np.mean(values)), grad_total=norm)
         result["seconds_per_unit"] = float(np.mean(times))
@@ -118,6 +119,11 @@ def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9):
     except Exception as exc:
         result.update(status="error", reason=f"{type(exc).__name__}: {exc}")
     finally:
+        result.update(step_seconds=times, step_losses=step_losses,
+                      training_seconds=float(sum(times)))
+        if times:
+            result.update(seconds_per_unit=float(np.mean(times)),
+                          min_step_seconds=min(times), max_step_seconds=max(times))
         if device.type == "cuda":
             result["peak_allocated_gb"] = torch.cuda.max_memory_allocated(device) / 1e9
             result["peak_reserved_gb"] = torch.cuda.max_memory_reserved(device) / 1e9
