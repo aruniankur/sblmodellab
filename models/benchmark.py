@@ -80,7 +80,7 @@ def report_text(cfg, row):
         f"Status: {row['status']} | completed: {row.get('completed_steps', 0)}/{STEPS} steps",
         f"File: {cfg.file}",
         f"Model: {cfg.model_type} | heads: {cfg.heads} | head dim: {cfg.head_dim} | "
-        f"width: {cfg.dim} | layers: {cfg.layers} | batch size: {cfg.batch_size}",
+        f"width: {cfg.dim} | layers: {cfg.layers} | batch size: {cfg.batch_size} | query chunk: {cfg.query_chunk}",
         f"Precision: {cfg.amp} | device: {row.get('device', 'N/A')}",
         f"Parameters: {row.get('parameters', 'N/A')}",
         f"Training time: {metric('training_seconds', ' s')}",
@@ -121,7 +121,7 @@ def parse_args(argv=None):
     parser.add_argument("--normalization", choices=("layernorm", "none"), default="layernorm")
     parser.add_argument("--no-gene-stats", dest="gene_statistics", action="store_false", default=None,
                         help="control model only: omit the five log-expression statistics")
-    parser.add_argument("--query-chunk", type=int, default=4096, help="control model only: cosine SDPA query chunk size")
+    parser.add_argument("--query-chunk", type=int, help="co-expression SDPA query chunk size (0 disables chunking)")
     for flag, default in (("readout-chunk", 16),
                           ("n-control", 512), ("n-target", 128), ("min-cells", 128)):
         parser.add_argument(f"--{flag}", type=int, default=default)
@@ -136,10 +136,17 @@ def main(argv=None):
     detected_amp = check_environment()
     from models.training.config import TrainingConfig
 
+    interactive = sys.stdin.isatty()
     for key, label, default in (("heads", "number of heads", 8), ("head_dim", "head dimension", 64),
                                 ("batch_size", "batch size (wells per update)", 2), ("layers", "layers", 1)):
         if getattr(args, key) is None:
+            interactive = True
             setattr(args, key, number(label, default))
+    if args.query_chunk is None:
+        args.query_chunk = TrainingConfig.query_chunk
+        if interactive:
+            args.query_chunk = number("co-expression query chunk size (0 disables chunking)",
+                                      args.query_chunk, minimum=0)
     cfg = TrainingConfig(model_type=args.model, mode="single", accumulate_batches=False,
                          amp=args.amp or detected_amp,
                          **{key: getattr(args, key) for key in ("heads", "head_dim", "batch_size", "layers",

@@ -16,7 +16,7 @@ launcher; `python models/run.py` and `cd models; python run.py` also work.
    otherwise; CPU fallback is reported explicitly.
 3. Choose a new run or an existing saved run.
 4. For a new run, choose `full` or `control`, then all files or one file.
-5. Enter `heads`, `head_dim`, `layers`, forward batch size `B`, and `epochs`. Total width is
+5. Enter `heads`, `head_dim`, `layers`, forward batch size `B`, query chunk size, and `epochs`. Total width is
    `dim = heads * head_dim`; the co-expression bottleneck is `conc_dim = head_dim`.
    Gene count and chemical feature width come from the data and MolFormer cache.
 6. For an existing run, choose the run and enter the number of additional epochs.
@@ -97,7 +97,7 @@ cells and examples, and divided by `n_genes ** 0.5`.
 Full-grid defaults: AdamW, learning rate `1e-4`, weight decay `0.01`, gradient
 clipping `3.0`, dropout `0`, eight heads of width `64` (total width `512`,
 bottleneck `64`) and one perturbation block. Single-file fitting uses learning
-rate `3e-4` and dropout `0`, also with clipping `3.0`. Readout chunk `16` bounds readout memory in both models. The control model also uses query chunk `4096` for cosine SDPA.
+rate `3e-4` and dropout `0`, also with clipping `3.0`. Readout chunk `16` bounds readout memory in both models. Both models use query chunk `8192` for co-expression SDPA.
 
 Install torch with the appropriate CUDA build, then:
 
@@ -208,13 +208,13 @@ unknown coordinates or prove that the chemical branch is being used.
 python models/benchmark.py
 ```
 
-Enter heads, head dimension, batch size (wells per update), and layers. The script
+Enter heads, head dimension, batch size (wells per update), layers, and query chunk size. The script
 selects the first usable plate1..12 H5AD file automatically and prints its path.
 Total width is `heads * head_dim`; the concentration dimension is `head_dim`.
 For a non-interactive configuration:
 
 ```powershell
-python models/benchmark.py --file plate6_CVCL_1125.h5ad --heads 8 --head-dim 64 --batch-size 2 --layers 1
+python models/benchmark.py --file plate6_CVCL_1125.h5ad --heads 8 --head-dim 64 --batch-size 2 --layers 1 --query-chunk 8192
 ```
 
 One isolated worker performs exactly **4 optimizer updates**, with no additional
@@ -232,9 +232,9 @@ including worker startup and data loading. OOM, numerical errors, and timeouts a
 printed as failures, with a nonzero exit code if four steps did not complete.
 Temporary subprocess request/result files are removed automatically.
 
-Use `--amp`, `--readout-chunk`, `--n-control`, `--n-target`, `--min-cells`,
-and `--normalization` to match your training setup. For `--model control`,
-`--query-chunk` and `--no-gene-stats` also apply, and layers have no effect.
+Use `--amp`, `--query-chunk`, `--readout-chunk`, `--n-control`, `--n-target`,
+`--min-cells` and `--normalization` to match your training setup. The control
+model also accepts `--no-gene-stats`, and layers have no effect for that model.
 One file and one sampled batch do not predict every workload in a full training run.
 
 ## Targeted hidden-state normalization

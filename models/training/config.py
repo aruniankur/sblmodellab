@@ -48,7 +48,7 @@ class TrainingConfig:
     gene_residual: bool = True
     scale_exponent: float = 0.5
     amp: str = "bf16"
-    query_chunk: int = 4096  # Control model only
+    query_chunk: int = 8192
     readout_chunk: int = 16
     chem_tokens: str = "all"
     atom_cache: str = str(MODELS_ROOT / "cache" / "atom_embeddings.pt")
@@ -139,7 +139,7 @@ def parse_args(argv=None, *, single=False):
                  "val-cell-lines", "val-plates", "readout-chunk", "seed",
                  "save-every", "max-steps", "max-units-per-epoch"):
         parser.add_argument(f"--{flag}", type=int, default=None)
-    parser.add_argument("--query-chunk", type=int, help="control model only: cosine SDPA query chunk size")
+    parser.add_argument("--query-chunk", type=int, help="co-expression SDPA query chunk size (0 disables chunking)")
     for flag in ("lr", "weight-decay", "grad-clip", "dropout", "scale-exponent"):
         parser.add_argument(f"--{flag}", type=float, default=None)
     parser.add_argument("--amp", choices=("off", "bf16"), default=None)

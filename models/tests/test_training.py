@@ -219,9 +219,7 @@ class PipelineTests(unittest.TestCase):
             coords = torch.rand(1, 4, 2)
             inputs = (context, coords) if model_type == "control" else (
                 context, torch.rand(1, 3, 5), coords, torch.tensor([0]), torch.ones(1, 1, 1, 3, dtype=torch.bool))
-            chunks = {"readout_chunk": 2}
-            if model_type == "control":
-                chunks["query_chunk"] = 5
+            chunks = {"query_chunk": 5, "readout_chunk": 2}
             reference = model(*inputs)
             chunked = model(*inputs, **chunks)
             torch.testing.assert_close(reference, chunked, atol=1e-6, rtol=1e-5)
@@ -363,11 +361,12 @@ class PipelineTests(unittest.TestCase):
     def test_interactive_new_and_resume_menus(self):
         from models.run import main
         with patch("models.run.check_environment", return_value="off"), patch(
-                "builtins.input", side_effect=["1", "2", "1", "8", "128", "1", "4", "3"]), patch(
+                "builtins.input", side_effect=["1", "2", "1", "8", "128", "1", "4", "4096", "3"]), patch(
                 "models.training.engine.train") as training:
             main()
             cfg = training.call_args.args[0]
             self.assertEqual(cfg.batch_size, 4)
+            self.assertEqual(cfg.query_chunk, 4096)
             self.assertFalse(cfg.accumulate_batches)
             self.assertEqual((cfg.model_type, cfg.mode, cfg.dim, cfg.conc_dim,
                               cfg.heads, cfg.layers, cfg.epochs), ("control", "all", 1024, 128, 8, 1, 3))

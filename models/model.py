@@ -6,6 +6,28 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
 
+def _coexpression_attention(
+    profiles: torch.Tensor,
+    embeddings: torch.Tensor,
+    query_chunk: int | None,
+) -> torch.Tensor:
+    """Split only queries, keeping every gene available as a key and value."""
+    if not query_chunk or profiles.shape[-2] <= query_chunk:
+        return F.scaled_dot_product_attention(profiles, profiles, embeddings, scale=10)
+
+    needs_grad = torch.is_grad_enabled() and (profiles.requires_grad or embeddings.requires_grad)
+    pieces = []
+    for queries in profiles.split(query_chunk, dim=-2):
+        if needs_grad:
+            # Recompute scores for each chunk during backward instead of saving them all.
+            piece = checkpoint(F.scaled_dot_product_attention, queries, profiles, embeddings,
+                               scale=10, use_reentrant=False)
+        else:
+            piece = F.scaled_dot_product_attention(queries, profiles, embeddings, scale=10)
+        pieces.append(piece)
+    return torch.cat(pieces, dim=-2)
+
+
 class ExternalPerturbAttention(nn.Module):
     """
     Two-stage Pre-Norm attention block.
@@ -274,13 +296,15 @@ class PerturbationModel(nn.Module):
         cell_id: torch.Tensor,
         chem_mask: torch.Tensor | None = None,
         readout_chunk: int | None = None,
+        *,
+        query_chunk: int | None = None,
     ) -> torch.Tensor:
         """Predict (B, C_out, G) expression for the supplied cell coordinates.
 
         Control profiles are (B, G, C_in), chemical tokens are (B, Nc, F),
         and coordinates are (B, C_out, 2). Pass one integer cell-line ID per well
         in cell_id (B,). The mask marks valid chemical tokens.
-        Readout chunks limit memory along the output cell axis.
+        Query chunks limit co-expression attention memory. Readout chunks limit output cell memory.
         """
         # --- unit-normalise each gene's expression profile over the cell axis ---
         gene_norms = torch.linalg.norm(control_cell_line, dim=-1, keepdim=True)
@@ -308,8 +332,8 @@ class PerturbationModel(nn.Module):
         # Queries and keys are normalized expression profiles. Values are learned gene embeddings.
         concise_gene_embeddings = self.conc_emb(gene_embeddings)
 
-        coexpression_context = F.scaled_dot_product_attention(
-            control_cell_line, control_cell_line, concise_gene_embeddings, scale=10
+        coexpression_context = _coexpression_attention(
+            control_cell_line, concise_gene_embeddings, query_chunk
         )
 
         coexpression_context = concise_gene_embeddings + coexpression_context

@@ -99,13 +99,33 @@ class BenchmarkTests(unittest.TestCase):
     def test_launcher_selects_file_before_single_mode_validation(self):
         from models.benchmark import main
         with patch("models.run.check_environment", return_value="off"), \
+                patch("models.benchmark.sys.stdin.isatty", return_value=False), \
                 patch("models.benchmark.benchmark", return_value={"completed_steps": 4}) as run:
             main(["--model", "control", "--root", str(self.fixture.data),
                   "--heads", "2", "--head-dim", "8", "--batch-size", "2", "--layers", "1",
                   "--min-cells", "2"])
         cfg = run.call_args.args[0]
         self.assertTrue(Path(cfg.file).is_file())
+        self.assertEqual(cfg.query_chunk, 8192)
         cfg.validate()
+
+    def test_interactive_query_chunk_and_explicit_override(self):
+        from models.benchmark import main
+        args = ["--model", "control", "--root", str(self.fixture.data),
+                "--heads", "2", "--head-dim", "8", "--batch-size", "2", "--layers", "1",
+                "--min-cells", "2"]
+        with patch("models.run.check_environment", return_value="off"), \
+                patch("models.benchmark.sys.stdin.isatty", return_value=True), \
+                patch("models.benchmark.benchmark", return_value={"completed_steps": 4}) as run, \
+                patch("builtins.input", side_effect=["-1", "4096"]) as prompt:
+            main(args)
+            self.assertEqual(prompt.call_count, 2)
+            self.assertIn("[8192]", prompt.call_args.args[0])
+            self.assertEqual(run.call_args.args[0].query_chunk, 4096)
+            prompt.reset_mock()
+            main([*args, "--query-chunk", "0"])
+            prompt.assert_not_called()
+            self.assertEqual(run.call_args.args[0].query_chunk, 0)
 
     def test_benchmark_cli_single_configuration(self):
         _, args = parse_args(["--heads", "8", "--head-dim", "32",

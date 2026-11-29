@@ -35,9 +35,10 @@ def predict_batch(model, examples, cfg, device, store=None):
         raise ValueError("A forward batch needs at least one example")
     control = torch.stack([example.control for example in examples]).to(device)
     coords = torch.stack([example.coords for example in examples]).to(device)
+    query_chunk = cfg.query_chunk or None
     readout_chunk = cfg.readout_chunk or None
     if cfg.model_type == "control":
-        return model(control, coords, query_chunk=cfg.query_chunk or None, readout_chunk=readout_chunk)
+        return model(control, coords, query_chunk=query_chunk, readout_chunk=readout_chunk)
     chem, mask = store.collate([example.drug for example in examples],
                                [example.concentration for example in examples], device,
                                mode=cfg.chem_tokens)
@@ -45,7 +46,8 @@ def predict_batch(model, examples, cfg, device, store=None):
     if any(cell_line_id is None for cell_line_id in cell_ids):
         raise ValueError("Full-model batches require a cell-line ID for each example")
     cell_ids = torch.tensor(cell_ids, dtype=torch.long, device=device)
-    return model(control, chem, coords, cell_ids, chem_mask=mask, readout_chunk=readout_chunk)
+    return model(control, chem, coords, cell_ids, chem_mask=mask,
+                 readout_chunk=readout_chunk, query_chunk=query_chunk)
 
 
 def predict(model, example, cfg, device, store=None):

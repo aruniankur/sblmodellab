@@ -106,6 +106,7 @@ def main():
         print(f"Derived dim={cfg.dim}, conc_dim={cfg.conc_dim}")
         cfg.layers = number("layers", 1, 0 if model_type == "control" else 1)
         cfg.batch_size = number("treatment wells per forward batch (B)", 2)
+        cfg.query_chunk = number("co-expression query chunk size (0 disables chunking)", cfg.query_chunk, minimum=0)
         cfg.epochs = number("epochs", 60 if mode == "all" else 10)
         try:
             cfg.validate()

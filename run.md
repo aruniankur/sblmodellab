@@ -136,7 +136,7 @@ The launcher:
 1. Checks required libraries and reports GPU availability.
 2. Asks whether to start a new model or continue a saved run.
 3. For a new model, asks full/control and all files/one file.
-4. Asks for number of heads, dimension per head, layers and epochs.
+4. Asks for heads, dimension per head, layers, batch size, query chunk size and epochs.
 5. Derives total dimension and concentration/co-expression width automatically.
 
 ```text
@@ -409,9 +409,9 @@ Memory-tuning example for a **new** run:
 python models/train.py --model full --heads 8 --head-dim 128 --layers 4 --epochs 10 --readout-chunk 8
 ```
 
-Readout chunks limit coordinate readout memory. The full model evaluates cosine SDPA and gene self-attention in one call each. The control model also accepts `--query-chunk` for its cosine SDPA. Match your chunk settings in the benchmark.
+Readout chunks limit coordinate readout memory. Use `--query-chunk` to limit co-expression SDPA memory in either model. The full model evaluates gene self-attention in one call. Match your chunk settings in the benchmark.
 
-Useful defaults: weight decay `0.01`, gradient clipping `3`, scale exponent `0.5`, control query chunk `4096`, readout chunk `16`, and seed `0`.
+Useful defaults: weight decay `0.01`, gradient clipping `3`, scale exponent `0.5`, query chunk `8192`, readout chunk `16`, and seed `0`.
 
 For new-run architecture ablations, training accepts `--no-chem-ffn-residual`, `--no-gene-residual` and `--normalization none`. The control model also accepts `--no-gene-stats`. Do not use these flags with resume.
 
