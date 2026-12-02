@@ -65,3 +65,7 @@ The separate [UIeval dashboard](UIeval/README.md) monitors saved and active runs
 with automatic two-second refresh, loss/gradient charts, filters and run comparisons.
 Start it in a second terminal with `python UIeval/run.py` after installing its
 separate dependencies. It does not modify or control model training.
+
+
+
+presentation link : https://canva.link/5s48ihmbb7viw6a
