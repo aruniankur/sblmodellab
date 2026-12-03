@@ -17,7 +17,7 @@ import torch
 from models.tahoe_data import BackedFile
 from models.training.checkpoints import load_checkpoint
 from models.training.config import TrainingConfig, parse_args
-from models.training.data import epoch_units, make_plan, sample_example, targets
+from models.training.data import DataPlan, epoch_units, make_plan, sample_example, targets, validation_units
 from models.training.engine import train
 from models.training.metrics import gradient_norms, parameter_counts
 from models.training.modeling import create_model
@@ -111,6 +111,26 @@ class PipelineTests(unittest.TestCase):
         units = epoch_units(plan, cfg, np.random.default_rng(1))
         self.assertEqual(len(units), 2)
         self.assertTrue(all(u["path"] == cfg.file for u in units))
+
+    def test_one_cell_line_holds_out_plates_from_both_training_samplers(self):
+        self.write_file(3, "A")
+        self.write_file(4, "A", nan=True)
+        self.write_file(13, "A")
+        classes = self.root / "classes.json"
+        classes.write_text(json.dumps({"classes": {"drugA": 1, "drugB": 2}}), encoding="utf-8")
+        _, cfg = parse_args(["--root", str(self.data), "--cell-line", " a ",
+                             "--min-cells", "2", "--chemical-classes", str(classes)])
+        plan = make_plan(cfg)
+        self.assertEqual(plan.cell_line_ids, {"A": 0})
+        self.assertEqual({(r["cell_line"], r["plate"]) for r in plan.files},
+                         {("A", 1), ("A", 2), ("A", 3)})
+        restored = DataPlan.from_dict(plan.to_dict())
+        self.assertEqual([r["plate"] for r in validation_units(restored, cfg)], [1, 2])
+        for sampler in ("class_rotation", "legacy"):
+            with self.subTest(sampler=sampler):
+                cfg.sampling_strategy = sampler
+                units = epoch_units(restored, cfg, np.random.default_rng(0), {})
+                self.assertEqual({(u["cell_line"], u["plate"]) for u in units}, {("A", 3)})
 
     def test_gradient_metrics_are_per_backward_not_accumulated(self):
         model = torch.nn.Linear(2, 1, bias=False)

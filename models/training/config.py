@@ -56,8 +56,10 @@ class TrainingConfig:
     save_every: int = 50
     max_steps: int = 0
     max_units_per_epoch: int = 0
+    cell_line: str = ""
 
     def __post_init__(self):
+        self.cell_line = self.cell_line.strip().upper()
         if self.gene_statistics is None:
             self.gene_statistics = self.model_type == "control"
         if self.head_dim is not None:
@@ -74,10 +76,14 @@ class TrainingConfig:
     def validate(self):
         if self.sampling_strategy not in ("class_rotation", "legacy"):
             raise ValueError("sampling_strategy must be class_rotation or legacy")
-        if self.model_type == "full" and self.mode == "all" and self.sampling_strategy == "class_rotation" and self.accumulate_batches:
+        if self.model_type == "full" and self.mode in ("all", "cell_line") and self.sampling_strategy == "class_rotation" and self.accumulate_batches:
             raise ValueError("Class rotation requires one optimizer update per forward batch")
-        if self.model_type not in ("full", "control") or self.mode not in ("all", "single"):
-            raise ValueError("Choose full/control model and all/single training mode")
+        if self.model_type not in ("full", "control") or self.mode not in ("all", "cell_line", "single"):
+            raise ValueError("Choose full/control model and all/cell_line/single training mode")
+        if self.mode == "cell_line" and (not self.cell_line or self.file or self.val_plates < 1):
+            raise ValueError("One-cell-line training requires a cell-line ID, at least one validation plate, and no file override")
+        if self.mode != "cell_line" and self.cell_line:
+            raise ValueError("A cell-line ID is only used in one-cell-line mode")
         for key in ("dim", "conc_dim", "heads", "epochs", "n_control", "n_target",
                     "min_cells", "passes_per_cell_line", "batches_per_unit", "file_cache"):
             if getattr(self, key) <= 0:
@@ -132,6 +138,8 @@ def parse_args(argv=None, *, single=False):
     parser.add_argument("--model", dest="model_type", choices=("full", "control"), default=None)
     parser.add_argument("--root", default=None)
     parser.add_argument("--file", default=None)
+    if not single:
+        parser.add_argument("--cell-line", help="Train and validate on one Cellosaurus ID, e.g. CVCL_0428")
     parser.add_argument("--resume", default="", help="Run folder or last.pt; --epochs adds epochs")
     parser.add_argument("--dry-run", action="store_true", help="Inspect selection and one batch; no run saved")
     for flag in ("head-dim", "heads", "layers", "ffn-multiplier", "epochs", "n-control", "n-target",
@@ -168,7 +176,7 @@ def parse_args(argv=None, *, single=False):
     values = {k: v for k, v in vars(args).items()
               if k not in ("resume", "dry_run") and v is not None}
     values.setdefault("head_dim", 64)
-    values["mode"] = "single" if single else "all"
+    values["mode"] = "single" if single else ("cell_line" if "cell_line" in values else "all")
     if single:
         values = {"lr": 3e-4, "dropout": 0.0, "epochs": 10, **values}
         if not values.get("file"):

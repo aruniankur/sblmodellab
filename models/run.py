@@ -69,7 +69,7 @@ def existing_runs(root):
 
 def main():
     amp = check_environment()
-    from models.cli import choose_file
+    from models.training.data import discover_files
     from models.training.config import TRAINED_ROOT, TrainingConfig
     from models.training.engine import train
 
@@ -91,11 +91,20 @@ def main():
         return
 
     model_type = ("full", "control")[choice("Model", ["Full chemical perturbation model", "Control: DMSO only"])]
-    mode = ("all", "single")[choice("Data", ["All eligible cell lines, plates 1-12", "One selected file only"])]
+    mode = ("all", "cell_line")[choice("Data", ["All eligible cell lines, plates 1-12", "One cell line, plates 1-12"])]
     cfg = TrainingConfig(model_type=model_type, mode=mode, amp=amp)
-    if mode == "single":
-        cfg.file = choose_file(cfg.root)
-        cfg.lr, cfg.dropout = 3e-4, 0.0
+    if mode == "cell_line":
+        while True:
+            cfg.cell_line = input("Cell-line ID (e.g. CVCL_0428): ").strip().upper()
+            try:
+                plates = sorted({r["plate"] for r in discover_files(cfg)})
+                if len(plates) <= cfg.val_plates:
+                    raise ValueError(f"{cfg.cell_line} needs at least {cfg.val_plates + 1} plates")
+            except ValueError as exc:
+                print(exc)
+                continue
+            print(f"Candidate plates for {cfg.cell_line}: {plates}; {cfg.val_plates} usable plates reserved for validation.")
+            break
     if model_type == "control":
         print("Control has no attention stack: heads and head_dim set width/bottleneck; layers are inactive.")
     while True:

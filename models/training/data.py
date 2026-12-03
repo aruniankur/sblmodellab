@@ -23,6 +23,7 @@ class DataPlan:
     chemical_classes: dict = field(default_factory=dict)
     class_mapping_hash: str = ""
     cell_line_ids: dict[str, int] = field(default_factory=dict)
+    heldout_plates: list[int] = field(default_factory=list)
 
     def __post_init__(self):
         lines = sorted(set(self.train_lines) | set(self.val_lines))
@@ -30,6 +31,10 @@ class DataPlan:
             self.cell_line_ids = {line: index for index, line in enumerate(lines)}
         elif set(self.cell_line_ids) != set(lines) or sorted(self.cell_line_ids.values()) != list(range(len(lines))):
             raise ValueError("Cell-line IDs must map each planned cell line to a unique contiguous index")
+
+    def training_files(self):
+        return [record for record in self.files if record["cell_line"] in self.train_lines
+                and record["plate"] not in self.heldout_plates]
 
     def to_dict(self):
         return vars(self)
@@ -68,9 +73,13 @@ def discover_files(cfg):
             raise ValueError("Training requires a plate1..plate12_<cell_line>.h5ad file")
         return [{"path": str(path), "plate": int(match[1]), "cell_line": match[2]}]
     status = coordinate_status(cfg.root)
-    return [{"path": str(Path(f.path).resolve()), "plate": f.plate, "cell_line": f.cell_line}
-            for f in build_file_index(cfg.root) if 1 <= f.plate <= 12
-            and status.get(Path(f.path).name, True)]
+    records = [{"path": str(Path(f.path).resolve()), "plate": f.plate, "cell_line": f.cell_line}
+               for f in build_file_index(cfg.root) if 1 <= f.plate <= 12
+               and (cfg.mode != "cell_line" or f.cell_line == cfg.cell_line)
+               and status.get(Path(f.path).name, True)]
+    if cfg.mode == "cell_line" and not records:
+        raise ValueError(f"No eligible plate 1-12 files found for {cfg.cell_line}")
+    return records
 
 
 def make_plan(cfg):
@@ -99,14 +108,21 @@ def make_plan(cfg):
     if cfg.model_type == "full" and cfg.mode == "all":
         rng = np.random.default_rng(cfg.seed)
         val = sorted(rng.permutation(lines)[:min(cfg.val_cell_lines, len(lines) - 1)].tolist())
+    heldout_plates = []
+    if cfg.mode == "cell_line":
+        plates = sorted({record["plate"] for record in files})
+        if len(plates) <= cfg.val_plates:
+            raise ValueError(f"{cfg.cell_line} needs at least {cfg.val_plates + 1} usable plates "
+                             f"to hold out {cfg.val_plates} for validation; found {len(plates)}")
+        heldout_plates = plates[:cfg.val_plates]
     plan = DataPlan(files, [line for line in lines if line not in val], val,
-                    len(gene_names), gene_names)
-    if cfg.model_type == "full" and cfg.mode == "all" and cfg.sampling_strategy == "class_rotation":
+                    len(gene_names), gene_names, heldout_plates=heldout_plates)
+    if cfg.model_type == "full" and cfg.mode in ("all", "cell_line") and cfg.sampling_strategy == "class_rotation":
         payload = json.loads(Path(cfg.chemical_classes).read_text(encoding="utf-8"))
         plan.chemical_classes = payload["classes"]
         if not plan.chemical_classes or any(type(v) is not int or not 1 <= v <= 8 for v in plan.chemical_classes.values()):
             raise ValueError("Chemical mapping must contain integer classes 1..8")
-        needed = {d for r in files if r["cell_line"] in plan.train_lines for d in r["target_drugs"].values()}
+        needed = {drug for record in plan.training_files() for drug in record["target_drugs"].values()}
         missing = needed - plan.chemical_classes.keys()
         if missing:
             raise ValueError(f"Chemical class mapping is missing training drugs: {sorted(missing)}")
@@ -116,13 +132,14 @@ def make_plan(cfg):
 
 def epoch_units(plan, cfg, rng, sampler_state=None):
     """Class rotation for new full runs; preserve legacy and single-file schedules."""
-    if cfg.model_type == "full" and cfg.mode == "all" and cfg.sampling_strategy == "class_rotation":
+    if cfg.model_type == "full" and cfg.mode in ("all", "cell_line") and cfg.sampling_strategy == "class_rotation":
         if sampler_state is None:
             raise ValueError("Class rotation requires persistent sampler_state")
         return class_rotation_units(plan, cfg, rng, sampler_state)
     records = []
+    training_files = plan.training_files()
     for line in plan.train_lines:
-        available = [r for r in plan.files if r["cell_line"] == line]
+        available = [r for r in training_files if r["cell_line"] == line]
         count = 1 if cfg.mode == "single" else min(cfg.passes_per_cell_line, len(available))
         records.extend(available[int(i)] for i in rng.choice(len(available), count, replace=False))
     # Shuffle plates and lines without inventing missing grid entries.
@@ -163,6 +180,8 @@ def epoch_units(plan, cfg, rng, sampler_state=None):
 
 
 def validation_units(plan, cfg):
+    if plan.heldout_plates:
+        return sorted((r for r in plan.files if r["plate"] in plan.heldout_plates), key=lambda r: r["plate"])
     units = []
     for line in plan.val_lines:
         records = sorted((r for r in plan.files if r["cell_line"] == line), key=lambda r: r["plate"])
@@ -186,7 +205,7 @@ def class_rotation_units(plan, cfg, rng, sampler_state):
     Counters describe the saved planned schedule. The engine checkpoints them
     together with that schedule and its execution cursor, including mid-epoch.
     """
-    records = [r for r in plan.files if r["cell_line"] in plan.train_lines]
+    records = plan.training_files()
     by_plate = {}
     for record in records:
         by_plate.setdefault(record["plate"], []).append(record)

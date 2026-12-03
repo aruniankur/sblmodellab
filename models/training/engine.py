@@ -76,7 +76,7 @@ def dry_run(cfg):
     store = load_chemistry(cfg)
     cache = FileCache(1)
     try:
-        record = next(r for r in plan.files if r["cell_line"] in plan.train_lines)
+        record = plan.training_files()[0]
         backed = cache.get(record["path"])
         wells = targets(backed, cfg)
         cell_line_id = plan.cell_line_ids[record["cell_line"]]
@@ -84,6 +84,9 @@ def dry_run(cfg):
                                    cell_line_id=cell_line_id)
                     for i, well in enumerate(wells[:cfg.batch_size])]
         print(f"Usable files: {len(plan.files)}; train lines: {len(plan.train_lines)}; held out: {plan.val_lines}")
+        if plan.heldout_plates:
+            print(f"{cfg.cell_line}: training plates {sorted({r['plate'] for r in plan.training_files()})}; "
+                  f"validation plates {plan.heldout_plates}")
         print(f"B={len(examples)}; genes={plan.n_genes}; control={tuple(torch.stack([e.control for e in examples]).shape)}; "
               f"target={tuple(torch.stack([e.target for e in examples]).shape)}; "
               f"coords={tuple(torch.stack([e.coords for e in examples]).shape)}")
@@ -190,9 +193,12 @@ def train(cfg=None, *, resume="", additional_epochs=None, grad_clip=None, batch_
               f"train cell lines: {len(plan.train_lines)}; validation lines: {plan.val_lines}; "
               f"genes: {plan.n_genes}; parameters: {sum(groups.values()):,}; normalization: {cfg.normalization}; "
               f"forward batch size: {cfg.batch_size}; sampler: {cfg.sampling_strategy}")
-        if cfg.model_type == "full" and cfg.mode == "all":
-            training_files = sum(r["cell_line"] in plan.train_lines for r in plan.files)
-            heldout_files = sum(r["cell_line"] in plan.val_lines for r in plan.files)
+        if plan.heldout_plates:
+            print(f"{cfg.cell_line}: training plates {sorted({r['plate'] for r in plan.training_files()})}; "
+                  f"validation plates {plan.heldout_plates}")
+        if cfg.model_type == "full" and cfg.mode in ("all", "cell_line"):
+            training_files = len(plan.training_files())
+            heldout_files = len(plan.files) - training_files
             if cfg.sampling_strategy == "class_rotation":
                 planned_updates = min(training_files, cfg.max_units_per_epoch) if cfg.max_units_per_epoch else training_files
                 print(f"Class rotation: {training_files} eligible training files; "
