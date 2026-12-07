@@ -183,7 +183,7 @@ def train(cfg=None, *, resume="", additional_epochs=None, grad_clip=None, batch_
                            "gene_statistics": list(GENE_STAT_NAMES) if cfg.model_type == "control" and cfg.gene_statistics else []},
                     device=str(device), target_epochs=cfg.epochs,
                     batching={"forward_batch_size": cfg.batch_size, "max_wells_per_update": cfg.batches_per_unit if cfg.accumulate_batches else cfg.batch_size,
-                              "checkpoint_layers": False,
+                              "checkpoint_layers": cfg.model_type == "full" and cfg.checkpoint_layers,
                               "update_every_forward": not cfg.accumulate_batches})
         write_json(run_dir / "info.json", info)
         write_json(run_dir / "config.json", cfg.to_dict())

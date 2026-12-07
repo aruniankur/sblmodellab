@@ -18,7 +18,7 @@ def create_model(cfg, n_genes, chem_dim=None, *, num_cell_lines=48):
     if chem_dim is None:
         raise ValueError("Chemical feature width must be inferred from the token cache")
     return PerturbationModel(chem_dim=chem_dim, ffn_multiplier=cfg.ffn_multiplier,
-                             num_of_cell_line=num_cell_lines, **kwargs)
+                             num_of_cell_line=num_cell_lines, checkpoint_layers=cfg.checkpoint_layers, **kwargs)
 
 
 def load_chemistry(cfg):

@@ -115,12 +115,14 @@ class PerturbationModel(nn.Module):
         ffn_multiplier: int = 2,
         *,
         num_of_cell_line: int = 48,
+        checkpoint_layers: bool = True,
     ):
         super().__init__()
         if num_of_cell_line < 1:
             raise ValueError("At least one cell line is required")
 
         self.num_genes = num_of_genes
+        self.use_checkpoint_layers = checkpoint_layers
         self.gene_embedding = nn.Embedding(num_of_genes, dim)
         self.cell_embedding = nn.Embedding(num_of_cell_line, dim)
         self.gene_embedding_norm = nn.RMSNorm(dim, elementwise_affine=False)
@@ -189,8 +191,12 @@ class PerturbationModel(nn.Module):
         coexpression_context = coexpression_context + self.conc_ffn(coexpression_context)
         gene_states = self.merger(torch.cat([gene_embeddings, coexpression_context], dim=-1))
 
+        checkpoint_layers = self.use_checkpoint_layers and self.training and torch.is_grad_enabled()
         for layer in self.layers:
-            gene_states = layer(gene_states, chem_embeddings, chem_mask)
+            if checkpoint_layers:
+                gene_states = checkpoint(layer, gene_states, chem_embeddings, chem_mask, use_reentrant=False)
+            else:
+                gene_states = layer(gene_states, chem_embeddings, chem_mask)
 
         if readout_chunk is None:
             return self._readout(cell_coordi, gene_states)
