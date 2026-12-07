@@ -7,9 +7,9 @@ from models.model import ExternalPerturbAttention
 
 
 class ChemicalContextTests(unittest.TestCase):
-    def test_fixed_chemical_contribution_survives_zero_gene_attention_and_ffn(self):
+    def test_zero_gene_ffn_outputs_zero(self):
         torch.manual_seed(6)
-        block = ExternalPerturbAttention(16, 2, normalization=False)
+        block = ExternalPerturbAttention(16, 2)
         with torch.no_grad():
             for ffn in (block.chem_ffn, block.gene_ffn):
                 ffn[-1].weight.zero_()
@@ -20,7 +20,7 @@ class ChemicalContextTests(unittest.TestCase):
             block.split_heads(chemical_message), block.split_heads(torch.zeros_like(x))
         ]):
             result = block(x, chem)
-        torch.testing.assert_close(result, x + 0.2 * chemical_message)
+        torch.testing.assert_close(result, torch.zeros_like(x))
         self.assertNotIn("chem_gate", dict(block.named_parameters()))
 
 

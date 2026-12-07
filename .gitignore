@@ -93,6 +93,7 @@ UIeval/.preview_runs/
 
 # Local model backup
 /models/model_old_code.py
+/models/model_before_archive.py
 
 # Local report notes and model-improvement history
 /model_improvement_notes/

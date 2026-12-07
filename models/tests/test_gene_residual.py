@@ -25,26 +25,21 @@ class GeneResidualTests(unittest.TestCase):
         torch.testing.assert_close(captured[-1], torch.zeros_like(captured[-1]))
         handle.remove()
 
-    def test_full_identity_path_uses_cell_conditioned_genes_after_merger_norm(self):
+    def test_full_attention_receives_merger_output(self):
         model = PerturbationModel(dim=16, conc_dim=4, num_heads=2, num_layers=1,
                                   num_of_genes=8, chem_dim=5, num_of_cell_line=2).eval()
-        with torch.no_grad():
-            model.merger.weight.zero_()
-            model.merger.bias.zero_()
+        merged = []
+        merger_hook = model.merger.register_forward_hook(lambda m, a, out: merged.append(out))
         captured = []
         handle = model.layers[0].register_forward_pre_hook(lambda m, args: captured.append(args[0]))
         ids = torch.tensor([0, 1])
         args = (torch.rand(2, 8, 6), torch.rand(2, 2, 5), torch.rand(2, 3, 2), ids)
         model(*args)
-        condition = model.cell_embedding(ids).unsqueeze(1)
-        expected = model.gene_norm(model.gene_embedding.weight.unsqueeze(0) * condition)
-        torch.testing.assert_close(captured[0], expected)
+        torch.testing.assert_close(captured[0], merged[0])
         self.assertFalse(torch.allclose(captured[0][0], captured[0][1]))
-        captured[0][..., 0].sum().backward()
+        captured[0].square().mean().backward()
         self.assertTrue((model.cell_embedding.weight.grad.abs().sum(dim=-1) > 0).all())
-        model.use_gene_residual = False
-        model(*args)
-        torch.testing.assert_close(captured[-1], torch.zeros_like(captured[-1]))
+        merger_hook.remove()
         handle.remove()
 
     def test_old_checkpoint_disables_residual_and_new_requires_setting(self):

@@ -15,7 +15,7 @@ import scipy.sparse as sp
 import torch
 
 from models.tahoe_data import BackedFile
-from models.training.checkpoints import load_checkpoint
+from models.training.checkpoints import SCHEMA_VERSION, load_checkpoint
 from models.training.config import TrainingConfig, parse_args
 from models.training.data import DataPlan, epoch_units, make_plan, sample_example, targets, validation_units
 from models.training.engine import train
@@ -205,7 +205,7 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("t_mean_loss=", stream.getvalue())
         self.assertIn("i_mean_loss=", stream.getvalue())
         _, state = load_checkpoint(run)
-        self.assertEqual(state["schema_version"], 14)
+        self.assertEqual(state["schema_version"], SCHEMA_VERSION)
 
     def test_full_single_training_and_additional_epoch_resume(self):
         cfg = self.cfg(model_type="full", mode="single", file=str(self.data / "plate1_A.h5ad"))
@@ -224,7 +224,7 @@ class PipelineTests(unittest.TestCase):
         info = json.loads((run / "info.json").read_text())
         self.assertEqual(info["status"], "finished")
         self.assertIn("reconstruction_probe", info["epochs"][0])
-        self.assertEqual(info["model"]["chemical_context_scale"], 0.2)
+        self.assertEqual(info["model"]["normalization"], "rmsnorm")
         self.assertEqual(state["plan"]["cell_line_ids"], {"A": 0})
         self.assertEqual(state["model"]["cell_embedding.weight"].shape[0], 1)
         self.assertGreater(float(rows[0]["grad_cell_embedding"]), 0)
@@ -256,21 +256,20 @@ class PipelineTests(unittest.TestCase):
         for model_type in ("control", "full"):
             cfg = self.cfg(model_type=model_type, layers=2)
             model = create_model(cfg, 16, 5)
-            norms = {name: module for name, module in model.named_modules()
-                     if isinstance(module, torch.nn.LayerNorm)}
-            expected = {"merger_norm"}
             if model_type == "full":
-                expected |= {"chem_norm", "gene_norm", "conc_ffn_norm", "post_norm"}
+                norm_type = torch.nn.RMSNorm
+                expected = {"gene_embedding_norm", "conc_emb.3"}
                 expected |= {f"layers.{i}.{name}" for i in range(2)
-                             for name in ("gene_query_norm", "chem_kv_norm", "chem_ffn_norm",
-                                          "gene_attn_norm", "gene_ffn_norm")}
+                             for name in ("block_pre", "block_post")}
+            else:
+                norm_type = torch.nn.LayerNorm
+                expected = {"merger_norm"}
+            norms = {name: module for name, module in model.named_modules()
+                     if isinstance(module, norm_type)}
             self.assertEqual(set(norms), expected)
             for name, module in norms.items():
-                width = {"conc_ffn_norm": cfg.conc_dim, "gene_attn_norm": 2 * cfg.dim}.get(
-                    name.split(".")[-1], cfg.dim)
-                self.assertEqual(module.normalized_shape, (width,))
-            chemistry_calls = []
-            handle = model.chem_norm.register_forward_hook(lambda *args: chemistry_calls.append(1)) if model_type == "full" else None
+                width = cfg.conc_dim if name == "conc_emb.3" else cfg.dim
+                self.assertEqual(tuple(module.normalized_shape), (width,))
             context = torch.rand(1, 16, 8)
             coords = torch.rand(1, 4, 2)
             args = (context, coords) if model_type == "control" else (
@@ -284,12 +283,10 @@ class PipelineTests(unittest.TestCase):
                 for parameter in module.parameters():
                     self.assertIsNotNone(parameter.grad)
                     self.assertTrue(torch.isfinite(parameter.grad).all())
-            if handle is not None:
-                self.assertEqual(len(chemistry_calls), 1)
-                handle.remove()
-            legacy = create_model(self.cfg(model_type=model_type, normalization="none"), 16, 5)
-            self.assertFalse(any(isinstance(m, torch.nn.LayerNorm) for m in legacy.modules()))
-            self.assertFalse(any("norm." in key for key in legacy.state_dict()))
+            if model_type == "control":
+                legacy = create_model(self.cfg(model_type=model_type, normalization="none"), 16, 5)
+                self.assertFalse(any(isinstance(m, torch.nn.LayerNorm) for m in legacy.modules()))
+                self.assertFalse(any("norm." in key for key in legacy.state_dict()))
 
     def test_normalized_models_have_finite_bf16_gradients(self):
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -325,7 +322,7 @@ class PipelineTests(unittest.TestCase):
             model.load_state_dict(restored["model"], strict=True)
             train(resume=str(run), additional_epochs=1)
         _, resumed = load_checkpoint(run)
-        self.assertEqual(resumed["schema_version"], 14)
+        self.assertEqual(resumed["schema_version"], SCHEMA_VERSION)
         self.assertEqual(resumed["config"]["normalization"], "none")
         self.assertEqual(resumed["progress"]["epoch"], 2)
         self.assertFalse(any("norm." in key for key in resumed["model"]))
@@ -343,7 +340,7 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(restored["model"]["merger.weight"].shape[1], 20)
             train(resume=str(run), additional_epochs=1)
         _, resumed = load_checkpoint(run)
-        self.assertEqual(resumed["schema_version"], 14)
+        self.assertEqual(resumed["schema_version"], SCHEMA_VERSION)
         self.assertFalse(resumed["config"]["gene_statistics"])
         self.assertEqual(resumed["model"]["merger.weight"].shape[1], 20)
         self.assertEqual(resumed["progress"]["epoch"], 2)
@@ -433,7 +430,8 @@ class PipelineTests(unittest.TestCase):
             _, state = load_checkpoint(run)
             self.assertEqual((state["config"]["heads"], state["config"]["head_dim"],
                               state["config"]["dim"], state["config"]["conc_dim"]), (2, 8, 16, 8))
-            self.assertEqual(tuple(state["model"]["conc_emb.weight"].shape), (8, 16))
+            key = "conc_emb.2.weight" if model_type == "full" else "conc_emb.weight"
+            self.assertEqual(tuple(state["model"][key].shape), (8, 16))
             self.assertEqual(state["config"]["grad_clip"], 3.)
 
     def test_legacy_resume_preserves_shape_and_uses_clipping_three(self):

@@ -3,7 +3,7 @@ from pathlib import Path
 import torch
 from models.training.config import TrainingConfig
 from models.training.modeling import create_model
-from models.training.checkpoints import load_checkpoint
+from models.training.checkpoints import SCHEMA_VERSION, load_checkpoint
 
 class ArchitectureCompatibilityTests(unittest.TestCase):
     def test_old_full_checkpoint_requires_a_new_run(self):
@@ -24,7 +24,7 @@ class ArchitectureCompatibilityTests(unittest.TestCase):
         model = create_model(cfg, 12, 6, num_cell_lines=2)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "last.pt"
-            checkpoint = dict(schema_version=14, config=cfg.to_dict(), model=model.state_dict())
+            checkpoint = dict(schema_version=SCHEMA_VERSION, config=cfg.to_dict(), model=model.state_dict())
             torch.save(checkpoint, path)
             with self.assertRaisesRegex(ValueError, "cell-line ID mapping"):
                 load_checkpoint(path)

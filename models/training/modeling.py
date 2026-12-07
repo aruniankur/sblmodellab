@@ -10,16 +10,15 @@ from models.model import PerturbationModel, perturbation_loss
 def create_model(cfg, n_genes, chem_dim=None, *, num_cell_lines=48):
     kwargs = dict(dim=cfg.dim, conc_dim=cfg.conc_dim, num_heads=cfg.heads,
                   num_layers=cfg.layers, dropout=cfg.dropout, num_of_genes=n_genes,
-                  cell_coordi_dim=2, normalization=cfg.normalization == "layernorm",
-                  gene_residual=cfg.gene_residual)
+                  cell_coordi_dim=2)
     if cfg.model_type == "control":
-        return ControlPerturbationModel(gene_statistics=cfg.gene_statistics, **kwargs)
+        return ControlPerturbationModel(gene_statistics=cfg.gene_statistics,
+                                        normalization=cfg.normalization == "layernorm",
+                                        gene_residual=cfg.gene_residual, **kwargs)
     if chem_dim is None:
         raise ValueError("Chemical feature width must be inferred from the token cache")
-    return PerturbationModel(chem_dim=chem_dim, attention_normalization=cfg.attention_normalization,
-                             chem_ffn_residual=cfg.chem_ffn_residual, ffn_multiplier=cfg.ffn_multiplier,
-                             num_of_cell_line=num_cell_lines,
-                             checkpoint_layers=cfg.checkpoint_layers, **kwargs)
+    return PerturbationModel(chem_dim=chem_dim, ffn_multiplier=cfg.ffn_multiplier,
+                             num_of_cell_line=num_cell_lines, **kwargs)
 
 
 def load_chemistry(cfg):

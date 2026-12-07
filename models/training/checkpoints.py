@@ -11,7 +11,7 @@ import torch
 
 from models.training.config import TRAINED_ROOT
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 
 def write_json(path, value):
@@ -110,6 +110,8 @@ def load_checkpoint(value):
             raise ValueError("This full-model checkpoint uses removed gene statistics. Start a new run.")
         if state["schema_version"] < 14:
             raise ValueError("This full-model checkpoint predates cell-line embeddings. Start a new run.")
+        if state["schema_version"] < 15:
+            raise ValueError("This full-model checkpoint predates the archived architecture. Start a new run.")
         if not state.get("plan", {}).get("cell_line_ids"):
             raise ValueError("Full-model checkpoint is missing its cell-line ID mapping")
     return path.parent, state

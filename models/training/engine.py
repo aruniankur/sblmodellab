@@ -176,22 +176,20 @@ def train(cfg=None, *, resume="", additional_epochs=None, grad_clip=None, batch_
                     model={"n_genes": plan.n_genes, "chem_dim": chem_dim,
                            "parameters": groups, "parameter_total": sum(groups.values()),
                            "uses_attention_stack": cfg.model_type == "full",
-                           "normalization": cfg.normalization,
-                           "attention_normalization": cfg.attention_normalization if cfg.model_type == "full" else False,
-                           "chemical_context_scale": model.layers[0].chem_gate if cfg.model_type == "full" else None,
-                           "chem_ffn_residual": cfg.chem_ffn_residual if cfg.model_type == "full" else False,
+                           "normalization": "rmsnorm" if cfg.model_type == "full" else cfg.normalization,
+                           "attention_normalization": cfg.model_type == "full",
                            "ffn_multiplier": cfg.ffn_multiplier if cfg.model_type == "full" else None,
-                           "gene_residual": cfg.gene_residual,
-                           "gene_statistics": list(GENE_STAT_NAMES) if cfg.gene_statistics else []},
+                           "gene_residual": cfg.model_type == "control" and cfg.gene_residual,
+                           "gene_statistics": list(GENE_STAT_NAMES) if cfg.model_type == "control" and cfg.gene_statistics else []},
                     device=str(device), target_epochs=cfg.epochs,
                     batching={"forward_batch_size": cfg.batch_size, "max_wells_per_update": cfg.batches_per_unit if cfg.accumulate_batches else cfg.batch_size,
-                              "checkpoint_layers": cfg.checkpoint_layers if cfg.model_type == "full" else False,
+                              "checkpoint_layers": False,
                               "update_every_forward": not cfg.accumulate_batches})
         write_json(run_dir / "info.json", info)
         write_json(run_dir / "config.json", cfg.to_dict())
         print(f"Run: {run_dir}\nModel: {cfg.model_type}; mode: {cfg.mode}; "
               f"train cell lines: {len(plan.train_lines)}; validation lines: {plan.val_lines}; "
-              f"genes: {plan.n_genes}; parameters: {sum(groups.values()):,}; normalization: {cfg.normalization}; "
+              f"genes: {plan.n_genes}; parameters: {sum(groups.values()):,}; normalization: {info['model']['normalization']}; "
               f"forward batch size: {cfg.batch_size}; sampler: {cfg.sampling_strategy}")
         if plan.heldout_plates:
             print(f"{cfg.cell_line}: training plates {sorted({r['plate'] for r in plan.training_files()})}; "

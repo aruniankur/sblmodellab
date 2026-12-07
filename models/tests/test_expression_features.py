@@ -74,8 +74,9 @@ class ExpressionFeatureTests(unittest.TestCase):
         coords = torch.randn(1, 4, 2)
         ids = torch.tensor([0])
         with torch.no_grad():
-            torch.testing.assert_close(model(control, chem, coords, ids), model(control * 3, chem, coords, ids),
-                                       atol=1e-6, rtol=1e-5)
+            output = model(control, chem, coords, ids)
+            permuted = model(control.flip(-1), chem, coords, ids)
+        torch.testing.assert_close(output, permuted, atol=1e-6, rtol=1e-5)
 
 
 if __name__ == "__main__":
