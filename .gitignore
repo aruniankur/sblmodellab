@@ -11,14 +11,14 @@
 # ---------------------------------------------------------------------------
 
 # --- 1. data: 593 GB + 323 GB + 85 GB -------------------------------------
-# data_by_plate_cell_line/ itself IS tracked, but only its four small .csv
-# bookkeeping files (_cell_counts_*.csv, _coord_*.csv).
-# Everything else in it -- the .h5ad grid, checkpoints, pickles -- is not.
+# Track the plate scripts and small CSV bookkeeping files.
+# Keep the H5AD grid, checkpoints, and pickles out of Git.
 # The `!**/` line is required: git cannot re-include a file whose parent
 # directory is excluded, so directories must stay traversable.
 data_by_plate_cell_line/**
 !data_by_plate_cell_line/**/
 !data_by_plate_cell_line/**/*.csv
+!data_by_plate_cell_line/*.py
 
 # ...except pacmap_by_cell_line/, which stays out entirely (193 files, 2.8 GB:
 # 48 .pkl embeddings, 48 .npy, 48 .png, 48 .json, 1 _fit_status.csv).
@@ -103,3 +103,8 @@ run.md
 /encoder-detail-slide.png
 /mixer-detail-slide.png
 /decoder-detail-slide.png
+# Keep archive artifacts local and track the PCA helper used by the plate scripts.
+/Archive/*
+!/Archive/fixed_coordinates/
+/Archive/fixed_coordinates/*
+!/Archive/fixed_coordinates/pca_coordinates.py
