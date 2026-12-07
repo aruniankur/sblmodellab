@@ -33,7 +33,7 @@ def metric_chart(frame, columns, *, axis, window, revision, limit=None, median=F
         plot[column] = smoothing(samples, window, median=median).where(samples.notna())
         if raw and window > 1:
             plot[f"raw_{column}"] = samples
-    plot = downsample(plot.tail(limit) if limit is not None else plot)
+    plot = plot.tail(limit) if limit is not None else downsample(plot)
     figure = go.Figure()
     for index, column in enumerate(columns):
         values = plot[column].where(plot[column] > 0) if log else plot[column]
@@ -77,7 +77,7 @@ def comparison_chart(runs, *, metric, window, axis, revision, limit=None):
         x, x_title = x_values(frame, axis)
         values = smoothing(frame[metric], window)
         plot = pd.DataFrame({"x": x, "value": values})
-        plot = downsample(plot.tail(limit) if limit is not None else plot)
+        plot = plot.tail(limit) if limit is not None else downsample(plot)
         figure.add_trace(go.Scattergl(x=plot.x, y=plot.value, name=name, mode="lines",
                                      line=dict(color=COLORS[index % len(COLORS)], width=2)))
     return layout(figure, y_title=metric.replace("_", " "), x_title=x_title, revision=revision)

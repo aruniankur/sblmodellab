@@ -90,7 +90,7 @@ st.sidebar.divider()
 live = st.sidebar.toggle("Live updates", value=True, key="live_updates")
 interval = st.sidebar.slider("Refresh interval (seconds)", 1, 10, 2, key="refresh_seconds")
 st.sidebar.button("Refresh now", width="stretch")
-points = st.sidebar.slider("Recent points to show", 10, 1000, 200, step=10, key="recent_points",
+points = st.sidebar.slider("Recent points to show", 10, 2000, 200, step=10, key="recent_points",
                            help="Maximum recent backward passes per chart and in the log table.")
 window = st.sidebar.slider("Smoothing window (backward passes)", 1, 250, 50, key="smooth_window")
 axis = st.sidebar.radio("Horizontal axis", ["Backward pass", "Optimizer step"], key="chart_axis")
@@ -175,6 +175,17 @@ def render_live():
         if len(loss_columns) > 1:
             st.caption("Target mean predicts each gene from its mean in the sampled target cells. "
                        "DMSO mean uses the mean from the input control cells.")
+        if len(loss_columns) > 1:
+            st.subheader("Model loss minus baselines")
+            difference_labels = {column: f"Model loss − {loss_labels[column]}"
+                                 for column in loss_columns[1:]}
+            differences = view.assign(**{column: view["loss"] - view[column]
+                                         for column in difference_labels})
+            st.plotly_chart(metric_chart(differences, list(difference_labels), axis=axis,
+                                         window=window, limit=points,
+                                         revision=view_revision + ":loss_difference",
+                                         labels=difference_labels, y_title="Loss difference"),
+                            width="stretch", key="loss_difference_plot")
         st.subheader("Completed-epoch scores · entire run")
         if scores.empty:
             st.info("Epoch training/probe scores will appear after the first epoch completes.")

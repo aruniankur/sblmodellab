@@ -187,6 +187,17 @@ class AppTests(unittest.TestCase):
             self.assertTrue(pd.isna(curves["Target mean loss"].y[150 - 131]))
             self.assertEqual(curves["DMSO mean loss"].y[-1], 616.5)
 
+            differences = {trace.name: trace for trace in plots["Loss difference"].data}
+            self.assertEqual(set(differences),
+                             {"Model loss − Target mean loss", "Model loss − DMSO mean loss"})
+            target = differences["Model loss − Target mean loss"]
+            dmso = differences["Model loss − DMSO mean loss"]
+            self.assertEqual(list(target.x), list(displayed))
+            self.assertEqual(list(dmso.x), list(displayed))
+            self.assertAlmostEqual(target.y[0], -106.5)
+            self.assertTrue(pd.isna(target.y[150 - 131]))
+            self.assertAlmostEqual(dmso.y[-1], -411.0)
+
         self.assertEqual(path.read_bytes(), saved_csv)
         self.assertEqual(len(LiveLogReader().poll(path).frame), 230)
 
