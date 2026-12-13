@@ -46,18 +46,15 @@ use the SSH route when the server should not expose it on the network.
 - Filter per-pass charts/table by epoch, plate or cell line. Empty selections mean all.
 - **Recent points to show** defaults to 200. Change the slider to show the latest
   matching passes in the loss, gradient and performance charts and the log table.
-  Run comparisons show the latest selected number of points from each run.
 - Choose rolling smoothing and a backward-pass or optimizer-step horizontal axis.
 - The loss chart overlays model loss, the target-mean reference and the input
   DMSO-mean baseline when the run recorded those values.
-- Select gradient modules and linear/log axes. Plotly zoom/legend state is retained
+- Select gradient modules and linear/log axes. The Gradients tab also shows clipping history and lets you choose a diagnostic such as activation gradient RMS or embedding coverage. Plotly zoom/legend state is retained
   during periodic refreshes when the chart identity remains the same.
-- Overlay up to three other runs under **Compare runs**.
 
 Views include recent loss and saved epoch scores, module gradients, recorded step
 time and peak allocated VRAM, architecture and parameter counts, and recent log
-rows. Run comparisons ignore the selected run's filters. Incompatible loss
-targets or scales trigger a comparison warning.
+rows.
 
 Top cards summarize the entire selected run. Completed-epoch scores come from
 `info.json` and update at epoch boundaries. Reconstruction probes from training

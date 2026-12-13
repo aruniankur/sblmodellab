@@ -167,6 +167,7 @@ class PipelineTests(unittest.TestCase):
             self.assertIn("grad_gene_embedding", rows[0])
             for row in rows:
                 self.assertTrue(np.isfinite(float(row["i_mean_loss"])))
+                self.assertTrue(np.isfinite(float(row["t_mean_loss"])))
             self.assertTrue(all(np.isfinite(float(r["grad_total"])) for r in rows))
             no_cache.assert_not_called()
             self.assertTrue(run.name.endswith("_control"))

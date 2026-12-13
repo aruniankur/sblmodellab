@@ -16,12 +16,13 @@ from models.training.checkpoints import write_json
 from models.training.config import LAST_TRAINING_PLATE, TrainingConfig
 from models.training.data import sample_example, targets
 from models.training.engine import device_for
+from models.training.gradient_monitor import GradientMonitor
 from models.training.metrics import parameter_counts
 from models.training.modeling import create_model, load_chemistry, optimizer_step
 
 
 def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9, progress=False):
-    """Measure complete optimizer units with the same accumulation/metrics as training.
+    """Measure complete optimizer units with the same gradient diagnostics as training.
 
     Warmup allocates AdamW state. Peak memory includes warmup and every measured
     unit, while timings exclude warmup. Only a small fixed set of real examples
@@ -70,6 +71,7 @@ def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9, progress=False):
         model.train()
         groups = parameter_counts(model)
         result["parameters"] = sum(groups.values())
+        monitor = GradientMonitor(model, groups, {})
         optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
         bar = tqdm(total=steps, desc="Training benchmark", unit="step",
                    disable=not progress, mininterval=0, dynamic_ncols=True)
@@ -77,7 +79,8 @@ def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9, progress=False):
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
             start = time.perf_counter()
-            values, _, norm = optimizer_step(model, optimizer, examples, cfg, device, store, groups)
+            values, _, norm, _ = optimizer_step(model, optimizer, examples, cfg, device, store, groups,
+                                                 monitor=monitor)
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
             elapsed = time.perf_counter() - start

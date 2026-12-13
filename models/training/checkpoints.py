@@ -11,7 +11,7 @@ import torch
 
 from models.training.config import TRAINED_ROOT
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 
 def write_json(path, value):

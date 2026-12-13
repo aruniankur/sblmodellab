@@ -64,20 +64,3 @@ def epoch_chart(scores, revision):
             figure.add_trace(go.Scatter(x=scores.epoch, y=scores[column], mode="lines+markers", name=label,
                                        line=dict(color=COLORS[index], width=2), marker=dict(size=7)))
     return layout(figure, y_title="Expression loss", x_title="Completed epoch", revision=revision, height=300)
-
-
-def comparison_chart(runs, *, metric, window, axis, revision, limit=None):
-    figure = go.Figure()
-    x_title = axis
-    for index, (name, frame) in enumerate(runs):
-        if frame.empty or metric not in frame:
-            continue
-        if limit is not None:
-            frame = frame.tail(limit + window - 1)
-        x, x_title = x_values(frame, axis)
-        values = smoothing(frame[metric], window)
-        plot = pd.DataFrame({"x": x, "value": values})
-        plot = plot.tail(limit) if limit is not None else downsample(plot)
-        figure.add_trace(go.Scattergl(x=plot.x, y=plot.value, name=name, mode="lines",
-                                     line=dict(color=COLORS[index % len(COLORS)], width=2)))
-    return layout(figure, y_title=metric.replace("_", " "), x_title=x_title, revision=revision)

@@ -4,36 +4,48 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import torch
 
 from models.training.metrics import PassLog
-from models.training.modeling import input_mean_loss
+from models.tahoe_data import BackedFile, normalize_log1p
+from models.training.baselines import SampleBaselineCache, sample_baseline_losses
+import test_training as fixtures
 
 
 class MeanBaselineTests(unittest.TestCase):
-    def example(self):
-        return SimpleNamespace(
-            target=torch.tensor([[1., 0.], [3., 2.], [5., 4.]], requires_grad=True),
-            control=torch.tensor([[0., 2., 4., 6.], [2., 4., 6., 8.]], requires_grad=True))
+    def test_cached_summaries_match_dense_reference_and_reload(self):
+        fixture = fixtures.PipelineTests()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        path = fixture.data / "plate1_A.h5ad"
+        backed = BackedFile(str(path))
+        self.addCleanup(backed.close)
+        cache_directory = fixture.root / "samples"
+        stored = SampleBaselineCache(cache_directory, 1).get(backed)
+        dense = {}
+        for well in backed.wells:
+            cells = normalize_log1p(backed.read_rows(well.rows))
+            dense[well.sample] = cells
+            count, total = stored[well.sample]
+            self.assertEqual(count, len(cells))
+            np.testing.assert_allclose(total, cells.astype(np.float64).sum(axis=0), atol=1e-5)
 
-    def test_means_are_per_gene_and_use_model_loss_scale(self):
-        ex = self.example()
-        rng = torch.get_rng_state().clone()
-        for exponent in (0., .5, 1.):
-            control = input_mean_loss(ex, SimpleNamespace(scale_exponent=exponent))
-            # Input mean = [3, 5].
-            self.assertAlmostEqual(control, (43 / 3) / 2**exponent, places=5)
-        self.assertIsNone(ex.target.grad)
-        self.assertIsNone(ex.control.grad)
-        torch.testing.assert_close(rng, torch.get_rng_state(), rtol=0, atol=0)
-
-    def test_baselines_stay_fp32_inside_autocast(self):
-        ex = self.example()
-        cfg = SimpleNamespace(scale_exponent=.5)
-        reference = input_mean_loss(ex, cfg)
-        with torch.autocast('cpu', dtype=torch.bfloat16):
-            actual = input_mean_loss(ex, cfg)
-        self.assertEqual(reference, actual)
+        # A second cache instance loads the saved arrays without reopening CSR rows.
+        backed.read_sorted_csr = None
+        cached = SampleBaselineCache(cache_directory, 1).get(backed)
+        target = dense["drug1"][0]
+        input_loss, target_loss = sample_baseline_losses(
+            torch.from_numpy(target), cached["dmso1"], cached["drug1"], 0.5
+        )
+        input_expected = ((target - dense["dmso1"].mean(axis=0)) ** 2).sum() / target.size**0.5
+        target_expected = ((target - dense["drug1"][1:].mean(axis=0)) ** 2).sum() / target.size**0.5
+        self.assertAlmostEqual(input_loss, input_expected, places=5)
+        self.assertAlmostEqual(target_loss, target_expected, places=5)
+        _, singleton = sample_baseline_losses(
+            torch.from_numpy(target), cached["dmso1"], (1, target), 0.5
+        )
+        self.assertIsNone(singleton)
 
     def test_csv_trims_uncommitted_rows(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -1,12 +1,10 @@
 """Construct either architecture and dispatch batches without chemical work for controls."""
 from __future__ import annotations
 
-import math
-
 import torch
 
 from models.control_model import ControlPerturbationModel
-from models.model import PerturbationModel, perturbation_loss
+from models.model import PerturbationModel
 from models.training.metrics import gradient_norms
 
 
@@ -31,7 +29,7 @@ def load_chemistry(cfg):
     return AtomEmbeddingStore(cfg.atom_cache)
 
 
-def predict_batch(model, examples, cfg, device, store=None):
+def predict_batch(model, examples, cfg, device, store=None, *, watch=None):
     """Each batch item is an independent treatment well with its own controls."""
     if not examples:
         raise ValueError("A forward batch needs at least one example")
@@ -39,7 +37,7 @@ def predict_batch(model, examples, cfg, device, store=None):
     coords = torch.stack([example.coords for example in examples]).to(device)
     query_chunk = cfg.query_chunk or None
     if cfg.model_type == "control":
-        return model(control, coords, query_chunk=query_chunk)
+        return model(control, coords, query_chunk=query_chunk, watch=watch)
     chem, mask = store.collate([example.drug for example in examples],
                                [example.concentration for example in examples], device,
                                mode=cfg.chem_tokens)
@@ -48,17 +46,17 @@ def predict_batch(model, examples, cfg, device, store=None):
         raise ValueError("Full-model batches require a cell-line ID for each example")
     cell_ids = torch.tensor(cell_ids, dtype=torch.long, device=device)
     return model(control, chem, coords, cell_ids, chem_mask=mask,
-                 query_chunk=query_chunk)
+                 query_chunk=query_chunk, watch=watch)
 
 
 def predict(model, example, cfg, device, store=None):
     return predict_batch(model, [example], cfg, device, store)
 
 
-def losses_for_batch(model, examples, cfg, device, store=None):
+def losses_for_batch(model, examples, cfg, device, store=None, *, watch=None):
     """Compute one expression loss per well."""
     with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=cfg.amp == "bf16"):
-        predicted = predict_batch(model, examples, cfg, device, store)
+        predicted = predict_batch(model, examples, cfg, device, store, watch=watch)
     target = torch.stack([example.target for example in examples]).to(device)
     return (predicted.float() - target.float()).square().sum(-1).mean(-1) / target.shape[-1]**cfg.scale_exponent
 
@@ -67,25 +65,22 @@ def loss_for(model, example, cfg, device, store=None):
     return losses_for_batch(model, [example], cfg, device, store).mean()
 
 
-def optimizer_step(model, optimizer, examples, cfg, device, store, groups):
+def optimizer_step(model, optimizer, examples, cfg, device, store, groups, *, monitor):
     """Run the same forward, backward and update in training and benchmarks."""
     optimizer.zero_grad(set_to_none=True)
-    losses = losses_for_batch(model, examples, cfg, device, store)
+    losses = losses_for_batch(model, examples, cfg, device, store, watch=monitor.watch)
     if not torch.isfinite(losses).all():
         raise FloatingPointError("Non-finite training loss")
     losses.mean().backward()
-    norms, total = gradient_norms(model, groups)
-    if not math.isfinite(total):
-        raise FloatingPointError("Non-finite training gradients")
+    measurements = monitor.before_clip()
+    norms, total = measurements[:2]
+    clip_coef = 1.
     if cfg.grad_clip:
-        torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip, error_if_nonfinite=True)
+        clip_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip, error_if_nonfinite=True)
+        clip_coef = min(1., cfg.grad_clip / (float(clip_norm) + 1e-6))
+
+    post_clip = gradient_norms(model, groups)[1] if clip_coef < 1. else total
+    snapshots = monitor.snapshot()
     optimizer.step()
-    return losses.detach().cpu().tolist(), norms, total
-
-
-@torch.no_grad()
-def input_mean_loss(example, cfg):
-    """Score the mean DMSO context profile against the target expression."""
-    target = example.target.float()
-    input_mean = example.control.float().mean(dim=-1)
-    return float(perturbation_loss(input_mean, target, cfg.scale_exponent))
+    diagnostics = monitor.after_step(measurements, snapshots, post_clip, clip_coef)
+    return losses.detach().cpu().tolist(), norms, total, diagnostics

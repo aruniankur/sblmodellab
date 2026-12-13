@@ -100,11 +100,11 @@ def normalize_log1p(dense: np.ndarray, target_sum: float = 1e4) -> np.ndarray:
     batch so the 19.6 TB dense copy is never built. Empty cells stay all-zero.
     """
     dense = np.asarray(dense, dtype=np.float32)
-    library = dense.sum(axis=1, keepdims=True)
-    scale = np.divide(
-        target_sum, library, out=np.zeros_like(library), where=library > 0
-    )
-    return np.log1p(dense * scale)
+    return np.log1p(dense * library_scale(dense.sum(axis=1, keepdims=True), target_sum))
+
+
+def library_scale(library: np.ndarray, target_sum: float = 1e4) -> np.ndarray:
+    return np.divide(target_sum, library, out=np.zeros_like(library), where=library > 0)
 
 
 # --------------------------------------------------------------------------- #
@@ -200,6 +200,11 @@ class BackedFile:
         rows = np.asarray(rows, dtype=np.int64)
         sorted_rows, inverse = np.unique(rows, return_inverse=True)
 
+        dense = self.read_sorted_csr(sorted_rows).toarray()
+        return dense[inverse]
+
+    def read_sorted_csr(self, sorted_rows: np.ndarray) -> sp.csr_matrix:
+        """Read sorted, unique rows as float32 CSR without densifying."""
         starts = self._indptr[sorted_rows]
         counts = self._indptr[sorted_rows + 1] - starts
         total = int(counts.sum())
@@ -215,12 +220,9 @@ class BackedFile:
             columns = np.zeros(0, dtype=np.int32)
 
         indptr = np.concatenate(([0], np.cumsum(counts))).astype(np.int64)
-        matrix = sp.csr_matrix(
-            (values, columns, indptr), shape=(sorted_rows.size, self.n_vars)
+        return sp.csr_matrix(
+            (values, columns, indptr), shape=(sorted_rows.size, self.n_vars), dtype=np.float32
         )
-        dense = matrix.toarray().astype(np.float32, copy=False)
-
-        return dense[inverse]
 
     def close(self) -> None:
         try:

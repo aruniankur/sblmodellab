@@ -125,7 +125,7 @@ class AppTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertTrue(any('first complete' in info.value for info in app.info))
 
-    def test_append_filters_pause_run_selection_and_comparison(self):
+    def test_append_filters_pause_and_run_selection(self):
         run=make_run(self.root,loss=4.)
         make_run(self.root,'model_B_control',loss=7.)
         app=AppTest.from_file(self.app_path,default_timeout=20).run()
@@ -140,13 +140,11 @@ class AppTests(unittest.TestCase):
         app.multiselect(key=run.name+':lines').select('A').run()
         self.assertFalse(app.exception)
         self.assertTrue(any('1 of 2 complete records' in cap.value for cap in app.caption))
-        app.multiselect(key='comparison_runs').select('model_B_control').run()
         self.assertFalse(app.exception)
-        self.assertEqual(len(app.selectbox(key='comparison_metric').options),4)
         app.toggle(key='live_updates').set_value(False).run()
         self.assertFalse(app.exception)
         self.assertTrue(any('Paused' in cap.value for cap in app.caption))
-        self.assertEqual(len(app.tabs),6)
+        self.assertEqual(len(app.tabs),5)
 
 
     def test_recent_window_limits_loss_and_gradients_and_preserves_csv_history(self):
@@ -154,10 +152,11 @@ class AppTests(unittest.TestCase):
         path = run / "log.csv"
         with path.open("w", newline="", encoding="utf-8") as stream:
             writer = csv.writer(stream)
-            writer.writerow(HEADER + ["t_mean_loss", "i_mean_loss"])
+            writer.writerow(HEADER + ["t_mean_loss", "i_mean_loss", "grad_rms_gene_embedding",
+                                      "act_grad_merger", "clip_coef", "clip_frequency_100"])
             for step in range(1, 231):
                 writer.writerow([1, step, step, "plate1_A.h5ad", 1, "A", step, 2., .5, .2, 1.2,
-                                 "" if step == 150 else step * 2, step * 3])
+                                 "" if step == 150 else step * 2, step * 3, 0.01, 0.03, 0.5, 0.8])
         saved_csv = path.read_bytes()
         plots = {}
 
@@ -178,17 +177,23 @@ class AppTests(unittest.TestCase):
             self.assertTrue(any("CSV retains the full history" in caption.value for caption in app.caption))
 
             displayed = range(131, 231)
+            self.assertEqual(list(plots["Clipping fraction"].data[0].x), list(displayed))
+            self.assertEqual(list(plots["Gradient RMS"].data[0].x), list(displayed))
+            diagnostic = next(box for box in app.selectbox if box.label == "Gradient diagnostic")
+            diagnostic.select("Activation gradient RMS").run()
+            self.assertFalse(app.exception)
+            self.assertEqual(list(plots["Activation gradient RMS"].data[0].x), list(displayed))
             loss = plots["Expression loss"]
             for trace in [*loss.data, *plots["Gradient norm · rolling median"].data]:
                 self.assertEqual(list(trace.x), list(displayed))
             curves = {trace.name: trace for trace in loss.data if trace.showlegend is not False}
-            self.assertEqual(set(curves), {"Model loss", "DMSO mean loss"})
+            self.assertEqual(set(curves), {"Model loss", "DMSO mean loss", "Target mean loss"})
             self.assertAlmostEqual(curves["Model loss"].y[0], 106.5)
             self.assertEqual(curves["DMSO mean loss"].y[-1], 616.5)
 
             differences = {trace.name: trace for trace in plots["Loss difference"].data}
             self.assertEqual(set(differences),
-                             {"Model loss − DMSO mean loss"})
+                             {"Model loss − DMSO mean loss", "Model loss − Target mean loss"})
             dmso = differences["Model loss − DMSO mean loss"]
             self.assertEqual(list(dmso.x), list(displayed))
             self.assertAlmostEqual(dmso.y[-1], -411.0)

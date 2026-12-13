@@ -13,6 +13,8 @@ import test_training as fixtures
 from models.training.config import TrainingConfig
 from models.training.data import DataPlan, epoch_units
 from models.training.engine import train
+from models.training.gradient_monitor import GradientMonitor
+from models.training.metrics import parameter_counts
 from models.training.checkpoints import load_checkpoint
 
 
@@ -64,6 +66,43 @@ class ClassRotationTests(unittest.TestCase):
         self.assertEqual(len(units),1);self.assertEqual(len(state["files"]),1)
 
 
+class GradientMeasurementsTests(unittest.TestCase):
+    def test_group_norms_missing_elements_and_actual_adamw_update(self):
+        model = torch.nn.Sequential(torch.nn.Linear(2, 1))
+        layer = model[0]
+        with torch.no_grad():
+            layer.weight.copy_(torch.tensor([[3., 4.]]))
+            layer.bias.fill_(0.)
+        layer.weight.grad = torch.tensor([[0., 2.]])
+        groups = parameter_counts(model)
+        monitor = GradientMonitor(model, groups, {})
+        optimizer = torch.optim.AdamW(model.parameters(), lr=0.1, weight_decay=0.1)
+
+        measurements = monitor.before_clip()
+        norms, total, before = measurements[:3]
+        self.assertEqual(norms["0"], 2.)
+        self.assertEqual(total, 2.)
+        self.assertAlmostEqual(before["grad_rms_0"], 2 / np.sqrt(3))
+        self.assertEqual(before["grad_zero_pct_0"], 50.)
+        self.assertAlmostEqual(before["grad_none_pct_0"], 100 / 3)
+        self.assertEqual(before["grad_weight_ratio_0"], 0.4)
+        self.assertEqual(before["grad_energy_pct_0"], 100.)
+
+        original = layer.weight.detach().clone()
+        snapshots = monitor.snapshot()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
+        optimizer.step()
+        result = monitor.after_step(measurements, snapshots, float(layer.weight.grad.norm()), 0.5)
+        expected = float((layer.weight.detach() - original).norm()) / 5.
+        self.assertAlmostEqual(result["update_ratio_0"], expected)
+        self.assertAlmostEqual(result["grad_total_post_clip"], 1., places=5)
+        self.assertEqual(result["clip_frequency_100"], 1.)
+
+        layer.weight.grad[0, 1] = float("nan")
+        with self.assertRaisesRegex(FloatingPointError, "grad_nonfinite_pct_0.*50"):
+            monitor.before_clip()
+
+
 class ClassRotationPipelineTests(unittest.TestCase):
     def test_real_pipeline_exact_resume_and_logged_pairing(self):
         fixture=fixtures.PipelineTests();fixture.setUp()
@@ -91,7 +130,19 @@ class ClassRotationPipelineTests(unittest.TestCase):
             for key,value in reference["model"].items():
                 torch.testing.assert_close(value,resumed["model"][key],rtol=0,atol=0)
             with (run/"log.csv").open() as f:rows=list(csv.DictReader(f))
-            for row in rows:
+            with (partial / "log.csv").open() as f:
+                resumed_rows = list(csv.DictReader(f))
+            for row, resumed_row in zip(rows, resumed_rows, strict=True):
+                for key in row:
+                    if key.startswith(("act_grad_", "emb_", "grad_", "clip_", "update_ratio_")):
+                        self.assertEqual(row[key], resumed_row[key], key)
+                activations = [float(value) for key, value in row.items() if key.startswith("act_grad_")]
+                self.assertEqual(len(activations), 10)
+                self.assertTrue(all(np.isfinite(value) and value > 0 for value in activations))
+                self.assertAlmostEqual(float(row["emb_active_row_pct_cell_embedding"]), 50.)
+                self.assertLessEqual(float(row["grad_total_post_clip"]), cfg.grad_clip + 1e-6)
+                self.assertAlmostEqual(sum(float(value) for key, value in row.items()
+                                           if key.startswith("grad_energy_pct_")), 100.)
                 details=json.loads(row["batch_samples"])
                 self.assertEqual({d["control_sample"] for d in details},{"dmso1","dmso2"})
                 self.assertEqual({d["chemical_class"] for d in details},{1,8})

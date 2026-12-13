@@ -13,13 +13,15 @@ from tqdm.auto import tqdm
 
 from models.expression_features import GENE_STAT_NAMES
 from models.tahoe_data import FileCache
+from models.training.baselines import SampleBaselineCache, sample_baseline_losses
 from models.training.checkpoints import (SCHEMA_VERSION, create_run, load_checkpoint, restore_rng,
                                           save_checkpoint, write_json)
 from models.training.config import TrainingConfig
 from models.training.data import (DataPlan, epoch_units, make_plan, sample_example,
                                   targets, validation_units)
+from models.training.gradient_monitor import GradientMonitor
 from models.training.metrics import PassLog, parameter_counts
-from models.training.modeling import create_model, input_mean_loss, load_chemistry, losses_for_batch, optimizer_step
+from models.training.modeling import create_model, load_chemistry, losses_for_batch, optimizer_step
 
 
 def device_for(cfg):
@@ -201,7 +203,9 @@ def train(cfg=None, *, resume="", additional_epochs=None, grad_clip=None, batch_
         if cfg.model_type == "control":
             print("DMSO-only reconstruction. Head sizing sets width/bottleneck; layers/dropout are inactive.")
         cache = FileCache(cfg.file_cache)
-        log = PassLog(run_dir / "log.csv", groups, progress["backward_pass"])
+        sample_cache = SampleBaselineCache(run_dir.parent / ".sample_baselines", cfg.file_cache)
+        monitor = GradientMonitor(model, groups, progress.setdefault("gradient_monitor", {}))
+        log = PassLog(run_dir / "log.csv", groups, progress["backward_pass"], monitor.fields)
 
     except BaseException as exc:
         info.update(status="failed", error=str(exc))
@@ -230,6 +234,7 @@ def train(cfg=None, *, resume="", additional_epochs=None, grad_clip=None, batch_
                 for unit in remaining:
                     backed = checked_file(cache, unit, plan)
                     cell_line_id = plan.cell_line_ids[unit["cell_line"]]
+                    summaries = sample_cache.get(backed)
                     start = time.perf_counter()
                     if device.type == "cuda":
                         torch.cuda.reset_peak_memory_stats(device)
@@ -241,22 +246,28 @@ def train(cfg=None, *, resume="", additional_epochs=None, grad_clip=None, batch_
                     examples = [sample_example(backed, sample, cfg, rng, control_sample=control,
                                                cell_line_id=cell_line_id)
                                 for sample, control in zip(samples, controls, strict=True)]
+                    baselines = [sample_baseline_losses(example.target, summaries[control],
+                                                         summaries[sample], cfg.scale_exponent)
+                                 for example, control, sample in zip(examples, controls, samples, strict=True)]
                     try:
-                        values, norms, grad_total = optimizer_step(model, optimizer, examples,
-                                                                   cfg, device, store, groups)
+                        values, norms, grad_total, diagnostics = optimizer_step(
+                            model, optimizer, examples, cfg, device, store, groups, monitor=monitor
+                        )
                     except FloatingPointError as exc:
                         raise FloatingPointError(f"{exc}: {unit['path']} / {samples}") from exc
-                    baselines = [input_mean_loss(example, cfg) for example in examples]
                     value = float(np.mean(values))
-                    baseline = float(np.mean(baselines))
+                    input_baseline = float(np.mean([item[0] for item in baselines]))
+                    target_losses = [item[1] for item in baselines if item[1] is not None]
+                    target_baseline = float(np.mean(target_losses)) if target_losses else None
                     progress["backward_pass"] += 1
                     progress["passes_in_epoch"] += len(examples)
                     progress["loss_sum"] += sum(values)
                     details = [{"control_sample": control,
                                 "chemical_class": plan.chemical_classes.get(example.drug),
                                 "target_sample": sample, "drug": example.drug,
-                                "dose": example.concentration, "loss": loss, "i_mean_loss": baseline_loss}
-                               for control, sample, example, loss, baseline_loss in
+                                "dose": example.concentration, "loss": loss, "i_mean_loss": baseline_losses[0],
+                                "t_mean_loss": baseline_losses[1]}
+                               for control, sample, example, loss, baseline_losses in
                                zip(controls, samples, examples, values, baselines, strict=True)]
                     doses = {example.concentration for example in examples}
                     log.write({"epoch": progress["epoch"] + 1, "unit": progress["cursor"] + 1,
@@ -267,12 +278,14 @@ def train(cfg=None, *, resume="", additional_epochs=None, grad_clip=None, batch_
                                "control_sample": " | ".join(controls), "target_sample": " | ".join(samples),
                                "drug": " | ".join(example.drug for example in examples),
                                "dose": next(iter(doses)) if len(doses) == 1 else "", "loss": value,
-                               "i_mean_loss": baseline, "grad_total": grad_total,
+                               "i_mean_loss": input_baseline, "t_mean_loss": target_baseline,
+                               "grad_total": grad_total,
                                "seconds": time.perf_counter() - start,
                                "peak_vram_gb": torch.cuda.max_memory_allocated(device) / 1e9 if device.type == "cuda" else 0,
-                               **{f"grad_{key}": norm for key, norm in norms.items()}})
+                               **{f"grad_{key}": norm for key, norm in norms.items()}, **diagnostics})
                     bar.update()
-                    bar.set_postfix(loss=f"{value:.4f}", i_mean_loss=f"{baseline:.4f}",
+                    bar.set_postfix(loss=f"{value:.4f}", i_mean_loss=f"{input_baseline:.4f}",
+                                    t_mean_loss=f"{target_baseline:.4f}" if target_baseline is not None else "n/a",
                                     grad=f"{grad_total:.2e}", file=Path(unit["path"]).stem)
                     progress["optimizer_step"] += 1
                     progress["cursor"] += 1

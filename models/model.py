@@ -73,6 +73,9 @@ class ExternalPerturbAttention(nn.Module):
         x: torch.Tensor,
         chem_embeddings: torch.Tensor,
         attn_mask: torch.Tensor | None = None,
+        *,
+        watch=None,
+        prefix="",
     ) -> torch.Tensor:
         attn_dropout = self.dropout if self.training else 0.0
         x = self.block_pre(x)
@@ -95,6 +98,9 @@ class ExternalPerturbAttention(nn.Module):
             self.split_heads(values),
             dropout_p=attn_dropout,
         )
+        if watch is not None:
+            watch(f"{prefix}_chem", chem_context)
+            watch(f"{prefix}_gene", gene_context)
         gene_states = x + self.merge_heads(gene_context)
         return self.block_post(self.gene_ffn(gene_states))
 
@@ -164,6 +170,7 @@ class PerturbationModel(nn.Module):
         chem_mask: torch.Tensor | None = None,
         *,
         query_chunk: int | None = None,
+        watch=None,
     ) -> torch.Tensor:
         """Predict (B, 1, G) expression for coordinates shaped (B, 1, D).
 
@@ -180,7 +187,10 @@ class PerturbationModel(nn.Module):
             raise ValueError("cell_id must have shape (batch_size,)")
 
         gene_ids = torch.arange(self.num_genes, device=control_cell_line.device)
-        gene_embeddings = self.gene_embedding(gene_ids) * self.cell_embedding(cell_id).unsqueeze(1)
+        gene_embeddings = self.gene_embedding(gene_ids)
+        if watch is not None:
+            watch("gene_emb", gene_embeddings)
+        gene_embeddings = gene_embeddings * self.cell_embedding(cell_id).unsqueeze(1)
         gene_embeddings = self.gene_embedding_norm(gene_embeddings)
         chem_embeddings = self.chem_embedding(chem)
 
@@ -191,16 +201,30 @@ class PerturbationModel(nn.Module):
         coexpression_context = coexpression_context + self.conc_ffn(coexpression_context)
         gene_states = self.merger(torch.cat([gene_embeddings, coexpression_context], dim=-1))
 
+        if watch is not None:
+            watch("conc", coexpression_context)
+            watch("merger", gene_states)
+            watch("chem", chem_embeddings)
         checkpoint_layers = self.use_checkpoint_layers and self.training and torch.is_grad_enabled()
-        for layer in self.layers:
+        for index, layer in enumerate(self.layers):
+            prefix = f"layer{index}"
+            if watch is not None:
+                watch(f"{prefix}_in", gene_states)
             if checkpoint_layers:
-                gene_states = checkpoint(layer, gene_states, chem_embeddings, chem_mask, use_reentrant=False)
+                gene_states = checkpoint(layer, gene_states, chem_embeddings, chem_mask,
+                                         use_reentrant=False, watch=watch, prefix=prefix)
             else:
-                gene_states = layer(gene_states, chem_embeddings, chem_mask)
+                gene_states = layer(gene_states, chem_embeddings, chem_mask, watch=watch, prefix=prefix)
+            if watch is not None:
+                watch(f"{prefix}_out", gene_states)
 
         coords = cell_coordi.expand(-1, gene_states.shape[1], -1)
         features = torch.cat([coords, gene_states], dim=-1)
-        return self.coordi_layer(features).transpose(1, 2)
+        prediction = self.coordi_layer(features).transpose(1, 2)
+        if watch is not None:
+            watch("decoder_in", features)
+            watch("prediction", prediction)
+        return prediction
 
 
 def perturbation_loss(

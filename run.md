@@ -264,7 +264,7 @@ the gene embeddings before co-expression attention. The run saves its cell-line
 ID mapping so a resumed run uses the same embedding rows. Plate 14 validation uses the same embedding rows as training. The control model retains its
 five log-expression statistics.
 
-Current checkpoints use schema 16. Start a new run when switching from an earlier checkpoint schema.
+Current checkpoints use schema 17. Start a new run when switching from an earlier checkpoint schema.
 
 ## 9. Understand saved files and progress
 
@@ -294,7 +294,7 @@ Full and control multi-file runs validate on eligible plate 14 files for cell li
 
 The loss is squared error summed over genes, averaged over cells/examples and divided by `num_genes ** 0.5`. Compare runs only when the loss definition, gene panel and evaluation samples are compatible.
 
-Gradient columns report pre-clipping norms to eight decimal places. Training logs the model loss and the DMSO context mean baseline (`i_mean_loss`).
+Gradient columns report pre-clipping norms to eight decimal places. Training logs model loss and per-sample DMSO and target-mean baselines. See [training baselines](models/README_training.md#training-loss-and-baselines).
 
 ## 10. Live dashboard in a second terminal
 
@@ -337,7 +337,7 @@ UIeval\.venv\Scripts\python.exe -m pip install -r UIeval/requirements.txt
 UIeval\.venv\Scripts\python.exe UIeval/run.py --port 8501
 ```
 
-Select a run in the sidebar. Live updates default to every two seconds and can be set to 1-10 seconds. Use **Rescan runs** to discover newly created run folders. The dashboard supports loss and gradient plots, epoch scores, filters and run comparisons. A custom run root can be supplied with `--runs-root /path/to/trained_model`.
+Select a run in the sidebar. Live updates default to every two seconds and can be set to 1-10 seconds. Use **Rescan runs** to discover newly created run folders. The dashboard supports loss and gradient plots, epoch scores and filters. A custom run root can be supplied with `--runs-root /path/to/trained_model`.
 
 ## 11. Benchmark dimension and depth ranges
 

@@ -85,7 +85,7 @@ class TrueBatchPipelineTests(unittest.TestCase):
         for row in rows:
             self.assertEqual(row['batch_size'],'2')
             detail=json.loads(row['batch_samples']);self.assertEqual({d['drug'] for d in detail},{'drugA','drugB'})
-            for key in ('loss','i_mean_loss'):self.assertAlmostEqual(float(row[key]),sum(d[key] for d in detail)/2,places=5)
+            for key in ('loss','i_mean_loss','t_mean_loss'):self.assertAlmostEqual(float(row[key]),sum(d[key] for d in detail)/2,places=5)
     def test_selected_B_fills_batches_and_updates_without_accumulation(self):
         import anndata as ad
         import numpy as np

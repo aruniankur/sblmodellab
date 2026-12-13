@@ -37,17 +37,20 @@ def gradient_norms(model, groups):
 
 
 class PassLog:
-    def __init__(self, path, groups, committed_passes=0):
+    def __init__(self, path, groups, committed_passes=0, diagnostics=()):
         self.path = Path(path)
         self.fields = ["epoch", "unit", "optimizer_step", "backward_pass", "batch_size", "batch_samples", "file", "plate", "cell_line", "control_sample",
-                       "target_sample", "drug", "dose", "loss", "i_mean_loss", "grad_total",
+                       "target_sample", "drug", "dose", "loss", "i_mean_loss", "t_mean_loss", "grad_total",
                        "seconds", "peak_vram_gb"] + [f"grad_{key}" for key in groups]
+        self.norm_fields = {"grad_total", "grad_total_post_clip", *(f"grad_{key}" for key in groups)}
+        original_fields = self.fields.copy()
+        self.fields.extend(diagnostics)
         if self.path.exists():
             # Drop rows newer than the checkpoint after a crash. Never duplicate steps.
             tmp = self.path.with_suffix(".csv.tmp")
             with self.path.open(newline="", encoding="utf-8") as src, tmp.open("w", newline="", encoding="utf-8") as dst:
                 reader = csv.DictReader(src)
-                if reader.fieldnames != self.fields:
+                if reader.fieldnames not in (original_fields, self.fields):
                     raise ValueError("CSV schema differs from saved model parameter groups")
                 writer = csv.DictWriter(dst, fieldnames=self.fields)
                 writer.writeheader()
@@ -63,7 +66,7 @@ class PassLog:
 
     def write(self, values):
         values = {key: (format(value, f".{GRADIENT_DECIMAL_PLACES}f")
-                        if key.startswith("grad_") else value)
+                        if key in self.norm_fields and isinstance(value, (int, float)) else value)
                   for key, value in values.items()}
         self.writer.writerow(values)
         self.fh.flush()

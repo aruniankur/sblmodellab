@@ -15,7 +15,7 @@ if __package__ in (None, ""):
 import pandas as pd
 import streamlit as st
 
-from UIeval.charts import comparison_chart, epoch_chart, metric_chart
+from UIeval.charts import epoch_chart, metric_chart
 from UIeval.data import DEFAULT_RUNS_ROOT, RunReader, discover_runs, epoch_scores, filter_frame
 
 st.set_page_config(page_title="UIeval · Training monitor", layout="wide", initial_sidebar_state="expanded")
@@ -46,17 +46,11 @@ def number(value, digits=4):
 
 
 def reader_for(run):
-    readers = st.session_state.setdefault("run_readers", {})
     key = str(run.resolve())
-    if key not in readers:
-        readers[key] = RunReader()
-    # Keep selection + up to three comparisons without retaining every visited log.
-    while len(readers) > 6:
-        oldest = next(iter(readers))
-        if oldest == key:
-            break
-        readers.pop(oldest)
-    return readers[key]
+    if st.session_state.get("reader_path") != key:
+        st.session_state["reader_path"] = key
+        st.session_state["run_reader"] = RunReader()
+    return st.session_state["run_reader"]
 
 
 def selected_values(label, values, key):
@@ -82,10 +76,6 @@ if st.session_state.get("selected_run") not in by_name:
     st.session_state["selected_run"] = runs[0].name
 selection = st.sidebar.selectbox("Training run", list(by_name), key="selected_run")
 run = by_name[selection]
-comparison_options = [name for name in by_name if name != selection]
-if "comparison_runs" in st.session_state:
-    st.session_state["comparison_runs"] = [name for name in st.session_state["comparison_runs"] if name in comparison_options]
-comparisons = st.sidebar.multiselect("Compare with", comparison_options, max_selections=3, key="comparison_runs")
 st.sidebar.divider()
 live = st.sidebar.toggle("Live updates", value=True, key="live_updates")
 interval = st.sidebar.slider("Refresh interval (seconds)", 1, 10, 2, key="refresh_seconds")
@@ -158,14 +148,14 @@ def render_live():
         return
     recent = view.tail(points)
     st.caption(f"{len(view):,} of {len(frame):,} complete records match filters · Showing latest {len(recent):,}")
-    labels = ["Loss", "Gradients", "Performance", "Compare runs", "Run details", "Log table"]
-    loss_tab, grad_tab, perf_tab, compare_tab, details_tab, logs_tab = st.tabs(labels)
+    labels = ["Loss", "Gradients", "Performance", "Run details", "Log table"]
+    loss_tab, grad_tab, perf_tab, details_tab, logs_tab = st.tabs(labels)
     revision = str(run.resolve())
     view_revision = f"{revision}:{axis}:{points}:{epochs}:{plates}:{lines}"
     with loss_tab:
         st.subheader("Expression loss")
-        loss_labels = {"loss": "Model loss", "i_mean_loss": "DMSO mean loss"}
-        loss_columns = ["loss"] + [column for column in ("i_mean_loss",)
+        loss_labels = {"loss": "Model loss", "i_mean_loss": "DMSO mean loss", "t_mean_loss": "Target mean loss"}
+        loss_columns = ["loss"] + [column for column in ("i_mean_loss", "t_mean_loss")
                                    if column in recent and recent[column].map(finite).any()]
         st.plotly_chart(metric_chart(view, loss_columns, axis=axis, window=window, limit=points,
                                      revision=view_revision + ':loss', labels=loss_labels,
@@ -173,8 +163,8 @@ def render_live():
         if window > 1:
             st.caption("Faint lines show individual backward passes. Bright lines show rolling means.")
         if len(loss_columns) > 1:
-            st.caption("Target mean predicts each gene from its mean in the sampled target cells. "
-                       "DMSO mean uses the mean from the input control cells.")
+            st.caption("Target mean uses the other cells in the target sample. "
+                       "DMSO mean uses all eligible cells in the matched control sample.")
         if len(loss_columns) > 1:
             st.subheader("Model loss minus baselines")
             difference_labels = {column: f"Model loss − {loss_labels[column]}"
@@ -195,7 +185,23 @@ def render_live():
                 st.caption("Reconstruction probes use training files and fixed sampling. They measure reconstruction, not held-out cell-line generalization.")
     with grad_tab:
         st.subheader("Per-backward gradient norms")
-        available = [c for c in view.columns if c.startswith("grad_")]
+        diagnostic_families = {
+            "Gradient RMS": "grad_rms_",
+            "Zero gradients (%)": "grad_zero_pct_",
+            "Missing gradients (%)": "grad_none_pct_",
+            "Gradient / weight norm": "grad_weight_ratio_",
+            "Update / weight norm": "update_ratio_",
+            "Gradient energy (%)": "grad_energy_pct_",
+            "Non-finite gradients (%)": "grad_nonfinite_pct_",
+            "Activation gradient RMS": "act_grad_",
+            "Embedding active rows (%)": "emb_active_row_pct_",
+            "Embedding active gradient RMS": "emb_active_grad_rms_",
+            "Embedding active update ratio": "emb_active_update_ratio_",
+            "Embedding row coverage (%)": "emb_row_coverage_1000_",
+        }
+        diagnostic_prefixes = tuple(diagnostic_families.values())
+        available = [c for c in view.columns if c.startswith("grad_") and
+                     not c.startswith(diagnostic_prefixes)]
         if not available:
             st.info("This run has no gradient columns.")
         else:
@@ -218,7 +224,23 @@ def render_live():
                 summary = pd.DataFrame({"Latest": gradients.iloc[-1], "Median": gradients.median(),
                                         "Maximum": gradients.max()})
                 st.dataframe(summary, width="stretch")
-            st.caption("Norms describe each backward pass before clipping. The optimizer clips accumulated gradients; these columns cannot give the actual clipping rate. Log axes omit zero values.")
+            st.caption("Parameter norms are measured before clipping. The post-clip series shows the norm sent to AdamW. Log axes omit zero values.")
+        clip_columns = [c for c in ("clip_coef", "clip_frequency_100") if c in view]
+        if clip_columns:
+            st.plotly_chart(metric_chart(view, clip_columns, axis=axis, window=1, limit=points,
+                                         revision=view_revision + ":clipping", y_title="Clipping fraction"),
+                            width="stretch", key="gradient_clipping")
+        categories = {label: [column for column in view if column.startswith(prefix)]
+                      for label, prefix in diagnostic_families.items()}
+        categories = {label: columns for label, columns in categories.items() if columns}
+        if categories:
+            family = st.selectbox("Gradient diagnostic", list(categories))
+            series = st.multiselect("Diagnostic series", categories[family], default=categories[family][:3],
+                                    key=f"{selection}:diagnostics:{family}")
+            if series:
+                st.plotly_chart(metric_chart(view, series, axis=axis, window=window, limit=points,
+                                             revision=f"{view_revision}:{family}", median=True, y_title=family),
+                                width="stretch", key="gradient_diagnostic_plot")
     with perf_tab:
         st.subheader("Training performance")
         left, right = st.columns(2)
@@ -233,25 +255,6 @@ def render_live():
                                             y_title="Peak allocated GPU memory · GB"),
                                 width="stretch", key="memory_plot")
         st.caption("Memory is the recorded peak allocated during each backward pass, not live GPU utilization. Timing follows the training log's measurement scope.")
-    with compare_tab:
-        st.subheader("Run comparison")
-        if not comparisons:
-            st.info("Choose up to three additional runs in the sidebar to overlay their curves.")
-        else:
-            metric = st.selectbox("Compare metric", ["loss", "grad_total", "seconds", "peak_vram_gb"], key="comparison_metric")
-            comparison_data = [(selection, frame)]
-            signatures = {(config.get("model_type"), info.get("model", {}).get("n_genes"), config.get("scale_exponent", .5), config.get("mode"))}
-            for name in comparisons:
-                other, other_info, other_config, _ = reader_for(by_name[name]).poll(by_name[name])
-                comparison_data.append((name, other.frame))
-                signatures.add((other_config.get("model_type"), other_info.get("model", {}).get("n_genes"), other_config.get("scale_exponent", .5), other_config.get("mode")))
-            if metric == "loss" and len(signatures) > 1:
-                st.warning("These runs differ in target type, gene count, loss scaling or training mode. Their loss values are not a direct quality ranking.")
-            st.plotly_chart(comparison_chart(comparison_data, metric=metric, window=window, axis=axis,
-                                             limit=points, revision=f"{revision}:{axis}:{points}:{metric}:{comparisons}"),
-                            width="stretch", key="comparison_plot")
-            st.caption("Each curve shows the latest points from its run, independent of the selected run's filters. "
-                       "Matching gene panels, targets and evaluation data are needed for fair comparisons.")
     with details_tab:
         st.subheader("Architecture and run settings")
         model = info.get("model", {})

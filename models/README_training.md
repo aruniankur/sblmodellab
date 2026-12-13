@@ -136,7 +136,7 @@ If an epoch is incomplete, finishing it counts as the first additional epoch.
 Older checkpoints from the previous pipeline are not accepted as resumable runs.
 
 `log.csv` records each optimizer step with the plate and well identifiers,
-batch size, model loss, DMSO mean baseline, pre-clipping gradient norms, timing,
+batch size, model loss, DMSO and target-sample baselines, pre-clipping gradient norms, timing,
 and peak allocated VRAM. Gradient norms are formatted to eight decimal places.
 
 
@@ -319,15 +319,43 @@ The control model adds the gene embedding before merger LayerNorm. The full
 model adds the cell-line-conditioned gene embedding after merger LayerNorm.
 Use `--no-gene-residual` to disable this residual for a new run.
 
-### Training loss and baseline
+### Gradient diagnostics
 
-Training reports the model loss and `i_mean_loss`, which scores the mean DMSO
-context profile against the target cell. The baseline uses the same loss scale
-as the model. It is logged for comparison.
+Each optimizer step logs the original group norms and total norm before
+clipping. Group diagnostics also report gradient RMS, zero and missing
+gradient percentages, gradient-to-weight ratio, gradient energy share, and
+non-finite percentage. Update ratios use the actual AdamW weight change.
+The post-clip norm, clip coefficient, and clipping fraction over the last
+100 recorded steps show the effect of the configured clipping threshold.
+
+Activation rows measure gradient RMS at the encoder, merger, decoder and
+prediction, plus chemical conditioning and attention blocks in the full
+model. Embedding metrics track nonzero rows and coverage over the last
+1,000 recorded steps. Chemical rows are rows of the trainable projection
+matrix. Active-row RMS and update ratios are blank when no row is active.
+An invalid gradient aborts the step and records affected groups in run metadata.
+
+Monitoring requires a temporary weight snapshot during each AdamW step.
+The capacity benchmark includes this cost. The dashboard's Gradients tab
+groups diagnostic series by metric. Resume preserves rolling histories
+from existing monitoring checkpoints. Earlier schema 17 logs gain blank
+diagnostic columns for their historical rows.
+
+### Training loss and baselines
+
+Training logs the model loss and two CPU baselines on the same loss scale.
+`i_mean_loss` uses the mean of all eligible cells in the matched DMSO sample.
+`t_mean_loss` uses the mean of the other eligible cells in the target sample.
+A singleton target sample has no target-mean score.
+
+The first visit to each training file builds a NumPy archive of per-sample
+gene sums and cell counts under `models/trained_model/.sample_baselines/`.
+Later runs reuse the archives. Changes to a source file invalidate its cache
+key. Recently accessed summaries stay in CPU RAM, bounded by `--file-cache`.
 
 ### Checkpoint format
 
-Resume supports schema 16. Start a new run when switching from an earlier
+Resume supports schema 17. Start a new run when switching from an earlier
 checkpoint schema.
 
 ### Eight-class sampling

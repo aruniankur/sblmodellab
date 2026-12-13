@@ -126,6 +126,8 @@ class ControlPerturbationModel(nn.Module):
         control_cell_line: torch.Tensor,
         cell_coordi: torch.Tensor,
         query_chunk: int | None = None,
+        *,
+        watch=None,
     ) -> torch.Tensor:
         """Predict (B, 1, G) expression from context and one coordinate per well."""
         if cell_coordi.shape != (control_cell_line.shape[0], 1, self.cell_coordi_dim):
@@ -138,13 +140,12 @@ class ControlPerturbationModel(nn.Module):
         
         batch_size = control_cell_line.shape[0]
 
-        gene_embeddings = (
-            self.gene_embedding(
-                torch.arange(self.num_genes, device=control_cell_line.device)
-            )
-            .unsqueeze(0)
-            .expand(batch_size, -1, -1)
+        gene_embeddings = self.gene_embedding(
+            torch.arange(self.num_genes, device=control_cell_line.device)
         )
+        if watch is not None:
+            watch("gene_emb", gene_embeddings)
+        gene_embeddings = gene_embeddings.unsqueeze(0).expand(batch_size, -1, -1)
 
         # --- part 1: co-expression context via cosine kernel ---
         # Queries/keys live in the control-cell expression space; the values
@@ -167,6 +168,10 @@ class ControlPerturbationModel(nn.Module):
             merger_inputs.append(statistics)
         gene_states = self.merger(torch.cat(merger_inputs, dim=-1))
 
+        if watch is not None:
+            watch("conc", coexpression_context)
+            watch("merger", gene_states)
+
         # Identity path preserves gene identity independently of the learned fusion.
         if self.use_gene_residual:
             gene_states = gene_states + gene_embeddings
@@ -175,7 +180,11 @@ class ControlPerturbationModel(nn.Module):
         # --- part 2: coordinate-conditioned readout ---
         coords = cell_coordi.expand(-1, gene_states.shape[1], -1)
         features = torch.cat([coords, gene_states], dim=-1)
-        return self.coordi_layer(features).transpose(1, 2)
+        prediction = self.coordi_layer(features).transpose(1, 2)
+        if watch is not None:
+            watch("decoder_in", features)
+            watch("prediction", prediction)
+        return prediction
 
 
 def perturbation_loss(
