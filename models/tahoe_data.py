@@ -17,7 +17,7 @@ Layout of the dataset (verified against the files on disk):
 One training example is a **well**:
 
     control : n_control cells from a DMSO well of the file
-    target  : n_target cells from a treated or DMSO well of the same file + coords
+    target  : one cell from a treated or DMSO well of the same file + coords
     chem    : the drug's per-atom MolFormer vectors + log10(dose + 1e-3)
 
 Nothing here touches a model, so ``--dry-run`` can exercise it end to end.
@@ -65,8 +65,8 @@ def build_file_index(
 ) -> list[PlateFile]:
     """Index every ``plate{N}_{CELL_LINE}.h5ad`` under ``root``.
 
-    ``exclude_plates`` is enforced by omission, so an excluded plate can never be
-    opened by the trainer (plates 13 and 14 are held out by design).
+    ``exclude_plates`` is enforced by omission, so an excluded plate is never
+    returned by this call. Pass an empty sequence to discover all plates.
     """
     excluded = {int(p) for p in exclude_plates}
     out: list[PlateFile] = []
@@ -270,8 +270,8 @@ class FileCache:
 @dataclass
 class Example:
     control: torch.Tensor  # (G, n_control) float32
-    target: torch.Tensor  # (n_target, G) float32
-    coords: torch.Tensor  # (n_target, 2)  float32
+    target: torch.Tensor  # (1, G) float32
+    coords: torch.Tensor  # (1, 2)  float32
     drug: str
     concentration: float
     cell_line_id: int | None = None
@@ -288,13 +288,12 @@ def build_example(
     control_well: Well,
     drug_well: Well,
     n_control: int,
-    n_target: int,
     rng: np.random.Generator,
     *,
     cell_line_id: int | None = None,
 ) -> Example:
     control_rows = _pick(control_well.rows, n_control, rng)
-    target_rows = _pick(drug_well.rows, n_target, rng)
+    target_rows = _pick(drug_well.rows, 1, rng)
 
     # one read for both wells: fewer h5py trips than two separate calls
     dense = normalize_log1p(backed.read_rows(np.concatenate([control_rows, target_rows])))
@@ -325,7 +324,7 @@ if __name__ == "__main__":  # tiny self-check
     cw = backed.control_wells[0]
     dw = backed.drug_wells(128)[0]
     rng = np.random.default_rng(0)
-    ex = build_example(backed, cw, dw, 256, 128, rng)
+    ex = build_example(backed, cw, dw, 256, rng)
     print(f"  control={tuple(ex.control.shape)} target={tuple(ex.target.shape)} "
           f"coords={tuple(ex.coords.shape)} drug={ex.drug} dose={ex.concentration}")
     print(f"  control range [{ex.control.min():.3f}, {ex.control.max():.3f}] "

@@ -1,8 +1,8 @@
 """DMSO-only reconstruction model: control expression and coordinates in,
 per-cell gene expression out. There are no chemical tokens or perturbation blocks.
 
-B: wells, G: genes, C_in: context cells, C_out: queried cells.
-Context shape: (B, G, C_in); coordinates: (B, C_out, 2).
+B: wells, G: genes, C_in: context cells.
+Context shape: (B, G, C_in); coordinates: (B, 1, 2).
 """
 
 import torch
@@ -70,7 +70,7 @@ class ControlPerturbationModel(nn.Module):
     """Reconstruct DMSO expression at supplied DMSO cell coordinates.
 
     First mix learned gene embeddings using cosine attention over control-cell
-    expression profiles. Then combine each gene state with each query coordinate
+    expression profiles. Then combine each gene state with the query coordinate
     and predict expression through the readout MLP. A gene-embedding residual
     is added to the merger output before normalization. Five pre-L2 log-expression
     statistics are concatenated directly at the merger to preserve magnitude. Context and target cells may
@@ -112,6 +112,7 @@ class ControlPerturbationModel(nn.Module):
         self.merger = nn.Linear(dim + conc_dim + (NUM_GENE_STATS if gene_statistics else 0), dim)
         self.merger_norm = nn.LayerNorm(dim) if normalization else nn.Identity()
 
+        self.cell_coordi_dim = cell_coordi_dim
         self.coordi_layer = nn.Sequential(
             nn.Linear(dim + cell_coordi_dim, dim // 2),
             nn.GELU(),
@@ -125,13 +126,10 @@ class ControlPerturbationModel(nn.Module):
         control_cell_line: torch.Tensor,
         cell_coordi: torch.Tensor,
         query_chunk: int | None = None,
-        readout_chunk: int | None = None,
     ) -> torch.Tensor:
-        """Accept (B, G, C_in) context and (B, C_out, 2) coordinates.
-
-        Return (B, C_out, G) expression. Optional query/readout chunks bound
-        memory through tiling and activation recomputation.
-        """
+        """Predict (B, 1, G) expression from context and one coordinate per well."""
+        if cell_coordi.shape != (control_cell_line.shape[0], 1, self.cell_coordi_dim):
+            raise ValueError("cell_coordi must have shape (batch_size, 1, cell_coordi_dim)")
         # --- unit-normalise each gene's expression profile over the cell axis ---
         # Preserve magnitude summaries before the cosine pathway removes scale.
         statistics = gene_expression_statistics(control_cell_line) if self.use_gene_statistics else None
@@ -175,43 +173,9 @@ class ControlPerturbationModel(nn.Module):
         gene_states = self.merger_norm(gene_states)
 
         # --- part 2: coordinate-conditioned readout ---
-        if readout_chunk is None:
-            coords_expanded = cell_coordi.unsqueeze(2).expand(
-                -1, -1, gene_states.shape[1], -1
-            )
-            states_expanded = gene_states.unsqueeze(1).expand(
-                -1, cell_coordi.shape[1], -1, -1
-            )
-
-            readout_features = torch.cat([coords_expanded, states_expanded], dim=-1)
-
-            predicted_expression = self.coordi_layer(readout_features).squeeze(-1)
-        else:
-            def _readout(coords: torch.Tensor, states: torch.Tensor) -> torch.Tensor:
-                coords_expanded = coords.unsqueeze(2).expand(
-                    -1, -1, states.shape[1], -1
-                )
-                states_expanded = states.unsqueeze(1).expand(
-                    -1, coords.shape[1], -1, -1
-                )
-                features = torch.cat([coords_expanded, states_expanded], dim=-1)
-                return self.coordi_layer(features).squeeze(-1)
-
-            needs_grad = torch.is_grad_enabled() and gene_states.requires_grad
-
-            pieces = []
-            for start in range(0, cell_coordi.shape[1], readout_chunk):
-                coords_piece = cell_coordi[:, start : start + readout_chunk]
-                if needs_grad:
-                    pieces.append(
-                        checkpoint(_readout, coords_piece, gene_states, use_reentrant=False)
-                    )
-                else:
-                    pieces.append(_readout(coords_piece, gene_states))
-
-            predicted_expression = torch.cat(pieces, dim=1)
-
-        return predicted_expression
+        coords = cell_coordi.expand(-1, gene_states.shape[1], -1)
+        features = torch.cat([coords, gene_states], dim=-1)
+        return self.coordi_layer(features).transpose(1, 2)
 
 
 def perturbation_loss(
@@ -242,11 +206,11 @@ if __name__ == "__main__":
     # Smoke test using DMSO context and queried DMSO coordinates only.
     torch.manual_seed(0)
 
-    batch, num_genes, num_cells = 2, 1000, 5
+    batch, num_genes = 2, 1000
     control_cell_line = torch.rand(batch, num_genes, 300)
 
-    cell_coordi = torch.randn(batch, num_cells, 2)
-    target_expression = torch.randn(batch, num_cells, num_genes)
+    cell_coordi = torch.randn(batch, 1, 2)
+    target_expression = torch.randn(batch, 1, num_genes)
 
     model = ControlPerturbationModel(
         dim=256,

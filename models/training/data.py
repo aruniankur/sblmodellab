@@ -11,6 +11,7 @@ import numpy as np
 from tqdm.auto import tqdm
 
 from models.tahoe_data import BackedFile, build_example, build_file_index
+from models.training.config import LAST_TRAINING_PLATE, VALIDATION_PLATE
 
 
 @dataclass
@@ -69,16 +70,16 @@ def discover_files(cfg):
         path = Path(choose_file(cfg.root, cfg.file)).resolve()
         import re
         match = re.fullmatch(r"plate(\d+)_(.+)\.h5ad", path.name)
-        if not match or not 1 <= int(match[1]) <= 12:
-            raise ValueError("Training requires a plate1..plate12_<cell_line>.h5ad file")
+        if not match or not 1 <= int(match[1]) <= LAST_TRAINING_PLATE:
+            raise ValueError(f"Training requires a plate1..plate{LAST_TRAINING_PLATE}_<cell_line>.h5ad file")
         return [{"path": str(path), "plate": int(match[1]), "cell_line": match[2]}]
     status = coordinate_status(cfg.root)
     records = [{"path": str(Path(f.path).resolve()), "plate": f.plate, "cell_line": f.cell_line}
-               for f in build_file_index(cfg.root) if 1 <= f.plate <= 12
+               for f in build_file_index(cfg.root, exclude_plates=()) if 1 <= f.plate <= VALIDATION_PLATE
                and (cfg.mode != "cell_line" or f.cell_line == cfg.cell_line)
                and status.get(Path(f.path).name, True)]
     if cfg.mode == "cell_line" and not records:
-        raise ValueError(f"No eligible plate 1-12 files found for {cfg.cell_line}")
+        raise ValueError(f"No eligible plate 1-{VALIDATION_PLATE} files found for {cfg.cell_line}")
     return records
 
 
@@ -103,21 +104,17 @@ def make_plan(cfg):
             backed.close()
     if not files:
         raise ValueError("No usable files: check DMSO wells, finite coordinates and min_cells")
-    lines = sorted({record["cell_line"] for record in files})
-    val = []
-    if cfg.model_type == "full" and cfg.mode == "all":
-        rng = np.random.default_rng(cfg.seed)
-        val = sorted(rng.permutation(lines)[:min(cfg.val_cell_lines, len(lines) - 1)].tolist())
-    heldout_plates = []
-    if cfg.mode == "cell_line":
-        plates = sorted({record["plate"] for record in files})
-        if len(plates) <= cfg.val_plates:
-            raise ValueError(f"{cfg.cell_line} needs at least {cfg.val_plates + 1} usable plates "
-                             f"to hold out {cfg.val_plates} for validation; found {len(plates)}")
-        heldout_plates = plates[:cfg.val_plates]
-    plan = DataPlan(files, [line for line in lines if line not in val], val,
-                    len(gene_names), gene_names, heldout_plates=heldout_plates)
-    if cfg.model_type == "full" and cfg.mode in ("all", "cell_line") and cfg.sampling_strategy == "class_rotation":
+    heldout_plates = [] if cfg.mode == "single" else [VALIDATION_PLATE]
+    train_lines = sorted({record["cell_line"] for record in files if record["plate"] not in heldout_plates})
+    if not train_lines:
+        raise ValueError(f"No usable training files on plates 1-{LAST_TRAINING_PLATE}")
+    val_lines = sorted({record["cell_line"] for record in files
+                        if record["plate"] in heldout_plates and record["cell_line"] in train_lines})
+    if heldout_plates and not val_lines:
+        raise ValueError(f"No usable plate {VALIDATION_PLATE} validation files for the training cell lines")
+    plan = DataPlan(files, train_lines, val_lines, len(gene_names), gene_names,
+                    heldout_plates=heldout_plates)
+    if cfg.model_type == "full" and cfg.mode in ("all", "cell_line"):
         payload = json.loads(Path(cfg.chemical_classes).read_text(encoding="utf-8"))
         plan.chemical_classes = payload["classes"]
         if not plan.chemical_classes or any(type(v) is not int or not 1 <= v <= 8 for v in plan.chemical_classes.values()):
@@ -130,64 +127,55 @@ def make_plan(cfg):
     return plan
 
 
-def epoch_units(plan, cfg, rng, sampler_state=None):
-    """Class rotation for new full runs; preserve legacy and single-file schedules."""
-    if cfg.model_type == "full" and cfg.mode in ("all", "cell_line") and cfg.sampling_strategy == "class_rotation":
-        if sampler_state is None:
-            raise ValueError("Class rotation requires persistent sampler_state")
-        return class_rotation_units(plan, cfg, rng, sampler_state)
-    records = []
-    training_files = plan.training_files()
-    for line in plan.train_lines:
-        available = [r for r in training_files if r["cell_line"] == line]
-        count = 1 if cfg.mode == "single" else min(cfg.passes_per_cell_line, len(available))
-        records.extend(available[int(i)] for i in rng.choice(len(available), count, replace=False))
-    # Shuffle plates and lines without inventing missing grid entries.
+def shuffled_plate_rounds(records, rounds, rng):
+    """Visit each file once per round, shuffling plates and lines."""
     by_plate = {}
     for record in records:
         by_plate.setdefault(record["plate"], []).append(record)
     ordered = []
-    for plate in rng.permutation(sorted(by_plate)):
-        group = by_plate[int(plate)]
-        ordered.extend(group[int(i)] for i in rng.permutation(len(group)))
+    for _ in range(rounds):
+        for plate in rng.permutation(sorted(by_plate)):
+            group = by_plate[int(plate)]
+            ordered.extend(group[int(i)] for i in rng.permutation(len(group)))
+    return ordered
+
+
+def epoch_units(plan, cfg, rng, sampler_state=None):
+    """Schedule batches from eligible training files."""
+    if cfg.model_type == "full" and cfg.mode != "single":
+        if sampler_state is None:
+            raise ValueError("Class rotation requires persistent sampler_state")
+        return class_rotation_units(plan, cfg, rng, sampler_state)
+
+    ordered = shuffled_plate_rounds(plan.training_files(), cfg.batches_per_plate, rng)
     units = []
     for record in ordered:
         samples = record["target_samples"]
-        count = len(samples) if cfg.mode == "single" else min(
-            cfg.batches_per_unit if cfg.accumulate_batches else max(cfg.batch_size, cfg.batches_per_unit), len(samples))
-        selected = [samples[int(i)] for i in rng.choice(len(samples), count, replace=False)]
-        if cfg.batch_size > 1 and record.get("target_drugs"):
-            # Prefer different chemicals within each forward batch when available.
-            # Keep each well unique and do not change legacy batch-size-one RNG.
-            pool = list(selected)
-            if cfg.mode != "single":
-                extra = [sample for sample in samples if sample not in pool]
-                rng.shuffle(extra)
-                pool.extend(extra)
-            chosen = []
-            drugs = record["target_drugs"]
-            while len(chosen) < count:
-                used = {drugs[s] for s in chosen[len(chosen) // cfg.batch_size * cfg.batch_size:]}
-                pick = next((i for i, sample in enumerate(pool) if drugs[sample] not in used), 0)
-                chosen.append(pool.pop(pick))
-            selected = chosen
-        if cfg.mode == "single" or not cfg.accumulate_batches:
+        selected = rng.permutation(samples).tolist()
+        if cfg.mode != "single":
+            selected = selected[:cfg.batch_size]
+        drugs = record.get("target_drugs", {})
+        if cfg.model_type == "control" or cfg.batch_size == 1 or not drugs:
             units.extend({**record, "samples": selected[i:i + cfg.batch_size]}
                          for i in range(0, len(selected), cfg.batch_size))
-        else:
-            units.append({**record, "samples": selected})
+            continue
+        while selected:
+            batch = []
+            used_drugs = set()
+            for _ in range(min(cfg.batch_size, len(selected))):
+                index = next((i for i, sample in enumerate(selected)
+                              if drugs.get(sample) not in used_drugs), 0)
+                sample = selected.pop(index)
+                batch.append(sample)
+                used_drugs.add(drugs.get(sample))
+            units.append({**record, "samples": batch})
     return units[:cfg.max_units_per_epoch] if cfg.max_units_per_epoch else units
 
 
 def validation_units(plan, cfg):
-    if plan.heldout_plates:
-        return sorted((r for r in plan.files if r["plate"] in plan.heldout_plates), key=lambda r: r["plate"])
-    units = []
-    for line in plan.val_lines:
-        records = sorted((r for r in plan.files if r["cell_line"] == line), key=lambda r: r["plate"])
-        for record in records[:cfg.val_plates]:
-            units.append(record)
-    return units
+    return sorted((record for record in plan.files
+                   if record["plate"] in plan.heldout_plates and record["cell_line"] in plan.val_lines),
+                  key=lambda record: (record["plate"], record["cell_line"]))
 
 
 def sample_example(backed, sample, cfg, rng, index=0, control_sample=None, *, cell_line_id=None):
@@ -195,24 +183,18 @@ def sample_example(backed, sample, cfg, rng, index=0, control_sample=None, *, ce
     target = next(w for w in targets(backed, cfg) if w.sample == sample)
     control = (next(w for w in backed.control_wells if w.sample == control_sample)
                if control_sample is not None else backed.control_wells[index % len(backed.control_wells)])
-    return build_example(backed, control, target, cfg.n_control, cfg.n_target, rng,
+    return build_example(backed, control, target, cfg.n_control, rng,
                          cell_line_id=cell_line_id)
 
 
 def class_rotation_units(plan, cfg, rng, sampler_state):
-    """One same-file batch per epoch; rotate least-exposed classes/drugs/wells.
+    """Rotate least-exposed classes, drugs and wells across same-file batches.
 
     Counters describe the saved planned schedule. The engine checkpoints them
     together with that schedule and its execution cursor, including mid-epoch.
     """
     records = plan.training_files()
-    by_plate = {}
-    for record in records:
-        by_plate.setdefault(record["plate"], []).append(record)
-    ordered = []
-    for plate in rng.permutation(sorted(by_plate)):
-        group = by_plate[int(plate)]
-        ordered.extend(group[int(i)] for i in rng.permutation(len(group)))
+    ordered = shuffled_plate_rounds(records, cfg.batches_per_plate, rng)
     if cfg.max_units_per_epoch:
         ordered = ordered[:cfg.max_units_per_epoch]
     states = sampler_state.setdefault("files", {})

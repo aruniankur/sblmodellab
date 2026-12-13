@@ -3,7 +3,6 @@ import io
 from contextlib import redirect_stdout, redirect_stderr
 import csv
 import json
-import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -60,14 +59,6 @@ class ClassRotationTests(unittest.TestCase):
         self.assertEqual(epoch_units(plan,cfg,rng,state),epoch_units(plan,cfg,rng2,restored))
         self.assertEqual(state,restored)
 
-    def test_schema_eleven_keeps_legacy_sampler(self):
-        config=TrainingConfig(model_type="control").to_dict();config.pop("sampling_strategy")
-        with tempfile.TemporaryDirectory() as folder:
-            path=Path(folder)/"last.pt"
-            torch.save(dict(schema_version=11,config=config),path)
-            _,state=load_checkpoint(path)
-            self.assertEqual(state["config"]["sampling_strategy"],"legacy")
-
     def test_capped_schedule_does_not_count_unselected_files(self):
         state={};units=epoch_units(self.plan(),TrainingConfig(max_units_per_epoch=1),np.random.default_rng(0),state)
         self.assertEqual(len(units),1);self.assertEqual(len(state["files"]),1)
@@ -79,24 +70,23 @@ class ClassRotationPipelineTests(unittest.TestCase):
         try:
             mapping=fixture.root/"classes.json"
             mapping.write_text(json.dumps({"classes":{"drugA":1,"drugB":8}}))
-            cfg=fixture.cfg(model_type="full",sampling_strategy="class_rotation",chemical_classes=str(mapping),
-                            batch_size=2,accumulate_batches=False,epochs=1,val_cell_lines=1)
+            cfg=fixture.cfg(model_type="full",chemical_classes=str(mapping),
+                            batch_size=2,epochs=1)
             with patch("models.training.checkpoints.TRAINED_ROOT",fixture.root/"runs"), patch("models.training.engine.load_chemistry",return_value=fixtures.FakeChemistry()):
                 stdout, stderr = io.StringIO(), io.StringIO()
                 with redirect_stdout(stdout), redirect_stderr(stderr):
                     run=train(copy.deepcopy(cfg))
-                self.assertIn("sampler: class_rotation",stdout.getvalue())
-                self.assertIn("2 updates per epoch",stdout.getvalue())
+                self.assertIn("4 updates per epoch",stdout.getvalue())
                 self.assertNotIn("B=",stderr.getvalue())
                 _,reference=load_checkpoint(run)
-                interrupted=copy.deepcopy(cfg);interrupted.max_steps=1
+                interrupted=copy.deepcopy(cfg);interrupted.max_steps=2
                 partial=train(interrupted)
                 train(resume=str(partial),additional_epochs=1)
                 _,resumed=load_checkpoint(partial)
             self.assertEqual(reference["plan"]["cell_line_ids"], {"A": 0, "B": 1})
             self.assertEqual(resumed["plan"]["cell_line_ids"], reference["plan"]["cell_line_ids"])
             self.assertEqual(reference["model"]["cell_embedding.weight"].shape[0], 2)
-            self.assertEqual(reference["progress"]["optimizer_step"],2)
+            self.assertEqual(reference["progress"]["optimizer_step"],4)
             self.assertEqual(reference["progress"]["sampler_state"],resumed["progress"]["sampler_state"])
             for key,value in reference["model"].items():
                 torch.testing.assert_close(value,resumed["model"][key],rtol=0,atol=0)
@@ -105,5 +95,5 @@ class ClassRotationPipelineTests(unittest.TestCase):
                 details=json.loads(row["batch_samples"])
                 self.assertEqual({d["control_sample"] for d in details},{"dmso1","dmso2"})
                 self.assertEqual({d["chemical_class"] for d in details},{1,8})
-                self.assertEqual(row["accumulation_count"],"1")
+                self.assertEqual(row["batch_size"],"2")
         finally:fixture.tearDown()

@@ -146,6 +146,7 @@ class PerturbationModel(nn.Module):
             for _ in range(num_layers)
         )
 
+        self.cell_coordi_dim = cell_coordi_dim
         self.coordi_layer = nn.Sequential(
             nn.Linear(dim + cell_coordi_dim, dim // 2),
             nn.GELU(),
@@ -161,17 +162,16 @@ class PerturbationModel(nn.Module):
         cell_coordi: torch.Tensor,
         cell_id: torch.Tensor,
         chem_mask: torch.Tensor | None = None,
-        readout_chunk: int | None = None,
         *,
         query_chunk: int | None = None,
     ) -> torch.Tensor:
-        """Predict expression with shape (B, C_out, G).
+        """Predict (B, 1, G) expression for coordinates shaped (B, 1, D).
 
-        Control profiles are (B, G, C_in), chemical tokens are (B, Nc, F), and
-        coordinates are (B, C_out, cell_coordi_dim). Supply one integer cell-line
-        ID per well. A boolean chemical mask marks valid tokens. Query and readout
-        chunking reduce memory use during co-expression attention and readout.
+        Control profiles are (B, G, C_in) and chemical tokens are (B, Nc, F).
+        Supply one integer cell-line ID per well and a mask for valid tokens.
         """
+        if cell_coordi.shape != (control_cell_line.shape[0], 1, self.cell_coordi_dim):
+            raise ValueError("cell_coordi must have shape (batch_size, 1, cell_coordi_dim)")
         # control_cell_line: [batch, genes, cells], already log1p-transformed
         num_cells = control_cell_line.size(-1)
         control_cell_line = control_cell_line / (num_cells ** 0.5)
@@ -198,24 +198,9 @@ class PerturbationModel(nn.Module):
             else:
                 gene_states = layer(gene_states, chem_embeddings, chem_mask)
 
-        if readout_chunk is None:
-            return self._readout(cell_coordi, gene_states)
-
-        needs_grad = torch.is_grad_enabled() and gene_states.requires_grad
-        outputs = []
-        for coords in cell_coordi.split(readout_chunk, dim=1):
-            if needs_grad:
-                output = checkpoint(self._readout, coords, gene_states, use_reentrant=False)
-            else:
-                output = self._readout(coords, gene_states)
-            outputs.append(output)
-        return torch.cat(outputs, dim=1)
-
-    def _readout(self, coords: torch.Tensor, gene_states: torch.Tensor) -> torch.Tensor:
-        coords = coords.unsqueeze(2).expand(-1, -1, gene_states.shape[1], -1)
-        states = gene_states.unsqueeze(1).expand(-1, coords.shape[1], -1, -1)
-        features = torch.cat([coords, states], dim=-1)
-        return self.coordi_layer(features).squeeze(-1)
+        coords = cell_coordi.expand(-1, gene_states.shape[1], -1)
+        features = torch.cat([coords, gene_states], dim=-1)
+        return self.coordi_layer(features).transpose(1, 2)
 
 
 def perturbation_loss(

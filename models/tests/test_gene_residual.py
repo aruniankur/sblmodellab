@@ -1,11 +1,8 @@
 """Residual placement, identity gradient path, and legacy forward compatibility."""
-import tempfile
 import unittest
-from pathlib import Path
 import torch
 from models.control_model import ControlPerturbationModel
 from models.model import PerturbationModel
-from models.training.checkpoints import load_checkpoint
 
 class GeneResidualTests(unittest.TestCase):
     def test_control_identity_path_precedes_norm(self):
@@ -15,7 +12,7 @@ class GeneResidualTests(unittest.TestCase):
             model.merger.bias.zero_()
         captured = []
         handle = model.merger_norm.register_forward_pre_hook(lambda m, args: captured.append(args[0]))
-        args = (torch.rand(1, 8, 6), torch.rand(1, 3, 2))
+        args = (torch.rand(1, 8, 6), torch.rand(1, 1, 2))
         model(*args)
         torch.testing.assert_close(captured[0], model.gene_embedding.weight.unsqueeze(0))
         captured[0].sum().backward()
@@ -33,7 +30,7 @@ class GeneResidualTests(unittest.TestCase):
         captured = []
         handle = model.layers[0].register_forward_pre_hook(lambda m, args: captured.append(args[0]))
         ids = torch.tensor([0, 1])
-        args = (torch.rand(2, 8, 6), torch.rand(2, 2, 5), torch.rand(2, 3, 2), ids)
+        args = (torch.rand(2, 8, 6), torch.rand(2, 2, 5), torch.rand(2, 1, 2), ids)
         model(*args)
         torch.testing.assert_close(captured[0], merged[0])
         self.assertFalse(torch.allclose(captured[0][0], captured[0][1]))
@@ -41,14 +38,5 @@ class GeneResidualTests(unittest.TestCase):
         self.assertTrue((model.cell_embedding.weight.grad.abs().sum(dim=-1) > 0).all())
         merger_hook.remove()
         handle.remove()
-
-    def test_old_checkpoint_disables_residual_and_new_requires_setting(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path=Path(folder)/'last.pt'
-            torch.save({'schema_version':3,'config':{'model_type':'control','normalization':'layernorm','gene_statistics':True}},path)
-            _,state=load_checkpoint(path)
-            self.assertFalse(state['config']['gene_residual'])
-            torch.save({'schema_version':4,'config':{'model_type':'control','normalization':'layernorm','gene_statistics':True}},path)
-            with self.assertRaisesRegex(ValueError,'gene-residual'):load_checkpoint(path)
 
 if __name__=='__main__':unittest.main()

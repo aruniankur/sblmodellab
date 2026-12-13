@@ -182,20 +182,15 @@ class AppTests(unittest.TestCase):
             for trace in [*loss.data, *plots["Gradient norm · rolling median"].data]:
                 self.assertEqual(list(trace.x), list(displayed))
             curves = {trace.name: trace for trace in loss.data if trace.showlegend is not False}
-            self.assertEqual(set(curves), {"Model loss", "Target mean loss", "DMSO mean loss"})
+            self.assertEqual(set(curves), {"Model loss", "DMSO mean loss"})
             self.assertAlmostEqual(curves["Model loss"].y[0], 106.5)
-            self.assertTrue(pd.isna(curves["Target mean loss"].y[150 - 131]))
             self.assertEqual(curves["DMSO mean loss"].y[-1], 616.5)
 
             differences = {trace.name: trace for trace in plots["Loss difference"].data}
             self.assertEqual(set(differences),
-                             {"Model loss − Target mean loss", "Model loss − DMSO mean loss"})
-            target = differences["Model loss − Target mean loss"]
+                             {"Model loss − DMSO mean loss"})
             dmso = differences["Model loss − DMSO mean loss"]
-            self.assertEqual(list(target.x), list(displayed))
             self.assertEqual(list(dmso.x), list(displayed))
-            self.assertAlmostEqual(target.y[0], -106.5)
-            self.assertTrue(pd.isna(target.y[150 - 131]))
             self.assertAlmostEqual(dmso.y[-1], -411.0)
 
         self.assertEqual(path.read_bytes(), saved_csv)

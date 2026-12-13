@@ -57,10 +57,13 @@ def select_file(cfg):
     """Choose the first usable training file, or validate an explicit file."""
     from dataclasses import replace
     from models.tahoe_data import BackedFile
+    from models.training.config import LAST_TRAINING_PLATE
     from models.training.data import discover_files, targets
 
     records = discover_files(cfg if cfg.file else replace(cfg, mode="all"))
     for record in records:
+        if record["plate"] > LAST_TRAINING_PLATE:
+            continue
         backed = BackedFile(record["path"])
         try:
             if backed.control_wells and targets(backed, cfg):
@@ -101,8 +104,6 @@ def report_text(cfg, row):
 def benchmark(cfg, *, timeout=1800.):
     """Run four steps and print results without saving report files."""
     cfg.validate()
-    if cfg.accumulate_batches:
-        raise ValueError("Benchmark requires one optimizer update per batch")
     if timeout <= 0:
         raise ValueError("timeout must be positive")
     row = isolated_trial(cfg, dict(steps=STEPS, warmup=0, max_vram_fraction=1., progress=True), timeout)
@@ -122,8 +123,7 @@ def parse_args(argv=None):
     parser.add_argument("--no-gene-stats", dest="gene_statistics", action="store_false", default=None,
                         help="control model only: omit the five log-expression statistics")
     parser.add_argument("--query-chunk", type=int, help="co-expression SDPA query chunk size (0 disables chunking)")
-    for flag, default in (("readout-chunk", 16),
-                          ("n-control", 512), ("n-target", 128), ("min-cells", 128)):
+    for flag, default in (("n-control", 512), ("min-cells", 128)):
         parser.add_argument(f"--{flag}", type=int, default=default)
     parser.add_argument("--atom-cache")
     parser.add_argument("--timeout", type=float, default=1800., help="Worker timeout in seconds, including setup")
@@ -147,10 +147,10 @@ def main(argv=None):
         if interactive:
             args.query_chunk = number("co-expression query chunk size (0 disables chunking)",
                                       args.query_chunk, minimum=0)
-    cfg = TrainingConfig(model_type=args.model, mode="single", accumulate_batches=False,
+    cfg = TrainingConfig(model_type=args.model, mode="single",
                          amp=args.amp or detected_amp,
                          **{key: getattr(args, key) for key in ("heads", "head_dim", "batch_size", "layers",
-                            "query_chunk", "readout_chunk", "n_control", "n_target", "min_cells",
+                            "query_chunk", "n_control", "min_cells",
                             "normalization", "gene_statistics")})
     if args.root:
         cfg.root = str(Path(args.root).expanduser().resolve())

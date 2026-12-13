@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import gc
 import json
-import math
 import time
 from pathlib import Path
 
@@ -14,11 +13,11 @@ from tqdm import tqdm
 
 from models.tahoe_data import BackedFile
 from models.training.checkpoints import write_json
-from models.training.config import TrainingConfig
+from models.training.config import LAST_TRAINING_PLATE, TrainingConfig
 from models.training.data import sample_example, targets
 from models.training.engine import device_for
-from models.training.metrics import gradient_norms, parameter_counts
-from models.training.modeling import create_model, load_chemistry, losses_for_batch
+from models.training.metrics import parameter_counts
+from models.training.modeling import create_model, load_chemistry, optimizer_step
 
 
 def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9, progress=False):
@@ -51,18 +50,18 @@ def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9, progress=False):
             result.update(device="cpu", total_vram_gb=None, available_vram_gb=None)
         started = time.perf_counter()
         backed = BackedFile(cfg.file)
-        if not 1 <= backed.plate <= 12:
-            raise ValueError("Benchmark file must belong to plates 1-12")
+        if not 1 <= backed.plate <= LAST_TRAINING_PLATE:
+            raise ValueError(f"Benchmark file must belong to plates 1-{LAST_TRAINING_PLATE}")
         wells = targets(backed, cfg)
         if not wells or not backed.control_wells:
             raise ValueError("File needs DMSO context and eligible finite-coordinate target wells")
-        count = cfg.batches_per_unit if cfg.accumulate_batches else cfg.batch_size
+        count = cfg.batch_size
         picks = rng.choice(len(wells), size=count, replace=count > len(wells))
         # The capacity trial uses one file, so all examples share one cell line.
         examples = [sample_example(backed, wells[int(pick)].sample, cfg, rng, index, cell_line_id=0)
                     for index, pick in enumerate(picks)]
         result.update(n_genes=backed.n_vars, file=str(Path(cfg.file).resolve()),
-                      micro_batches_per_unit=math.ceil(count / cfg.batch_size), data_seconds=time.perf_counter() - started)
+                      data_seconds=time.perf_counter() - started)
         backed.close()
         backed = None
         store = load_chemistry(cfg)
@@ -78,24 +77,7 @@ def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9, progress=False):
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
             start = time.perf_counter()
-            optimizer.zero_grad(set_to_none=True)
-            values = []
-            for micro, offset in enumerate(range(0, count, cfg.batch_size)):
-                batch = examples[offset:offset + cfg.batch_size]
-                previous = ({name: p.grad.detach().clone() for name, p in model.named_parameters()
-                             if p.grad is not None} if micro else None)
-                per_well = losses_for_batch(model, batch, cfg, device, store)
-                if not torch.isfinite(per_well).all():
-                    raise FloatingPointError("Non-finite training loss")
-                (per_well.mean() * (len(batch) / count)).backward()
-                _, norm = gradient_norms(model, groups, previous, multiplier=count / len(batch))
-                del previous
-                if not np.isfinite(norm):
-                    raise FloatingPointError("Non-finite training gradients")
-                values.extend(per_well.detach().cpu().tolist())
-            if cfg.grad_clip:
-                torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip, error_if_nonfinite=True)
-            optimizer.step()
+            values, _, norm = optimizer_step(model, optimizer, examples, cfg, device, store, groups)
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
             elapsed = time.perf_counter() - start
@@ -107,7 +89,6 @@ def run_trial(cfg, *, warmup=1, steps=2, max_vram_fraction=0.9, progress=False):
                 bar.update(1)
             result.update(loss=float(np.mean(values)), grad_total=norm)
         result["seconds_per_unit"] = float(np.mean(times))
-        result["seconds_per_backward"] = result["seconds_per_unit"] / math.ceil(count / cfg.batch_size)
         if device.type == "cuda":
             reserved = torch.cuda.max_memory_reserved(device) / 1e9
             result.update(peak_allocated_gb=torch.cuda.max_memory_allocated(device) / 1e9,

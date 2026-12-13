@@ -164,8 +164,8 @@ def render_live():
     view_revision = f"{revision}:{axis}:{points}:{epochs}:{plates}:{lines}"
     with loss_tab:
         st.subheader("Expression loss")
-        loss_labels = {"loss": "Model loss", "t_mean_loss": "Target mean loss", "i_mean_loss": "DMSO mean loss"}
-        loss_columns = ["loss"] + [column for column in ("t_mean_loss", "i_mean_loss")
+        loss_labels = {"loss": "Model loss", "i_mean_loss": "DMSO mean loss"}
+        loss_columns = ["loss"] + [column for column in ("i_mean_loss",)
                                    if column in recent and recent[column].map(finite).any()]
         st.plotly_chart(metric_chart(view, loss_columns, axis=axis, window=window, limit=points,
                                      revision=view_revision + ':loss', labels=loss_labels,

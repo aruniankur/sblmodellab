@@ -1,10 +1,13 @@
 """Construct either architecture and dispatch batches without chemical work for controls."""
 from __future__ import annotations
 
+import math
+
 import torch
 
 from models.control_model import ControlPerturbationModel
 from models.model import PerturbationModel, perturbation_loss
+from models.training.metrics import gradient_norms
 
 
 def create_model(cfg, n_genes, chem_dim=None, *, num_cell_lines=48):
@@ -35,9 +38,8 @@ def predict_batch(model, examples, cfg, device, store=None):
     control = torch.stack([example.control for example in examples]).to(device)
     coords = torch.stack([example.coords for example in examples]).to(device)
     query_chunk = cfg.query_chunk or None
-    readout_chunk = cfg.readout_chunk or None
     if cfg.model_type == "control":
-        return model(control, coords, query_chunk=query_chunk, readout_chunk=readout_chunk)
+        return model(control, coords, query_chunk=query_chunk)
     chem, mask = store.collate([example.drug for example in examples],
                                [example.concentration for example in examples], device,
                                mode=cfg.chem_tokens)
@@ -46,7 +48,7 @@ def predict_batch(model, examples, cfg, device, store=None):
         raise ValueError("Full-model batches require a cell-line ID for each example")
     cell_ids = torch.tensor(cell_ids, dtype=torch.long, device=device)
     return model(control, chem, coords, cell_ids, chem_mask=mask,
-                 readout_chunk=readout_chunk, query_chunk=query_chunk)
+                 query_chunk=query_chunk)
 
 
 def predict(model, example, cfg, device, store=None):
@@ -54,7 +56,7 @@ def predict(model, example, cfg, device, store=None):
 
 
 def losses_for_batch(model, examples, cfg, device, store=None):
-    """One comparable loss per well; callers choose accumulation weighting."""
+    """Compute one expression loss per well."""
     with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=cfg.amp == "bf16"):
         predicted = predict_batch(model, examples, cfg, device, store)
     target = torch.stack([example.target for example in examples]).to(device)
@@ -65,19 +67,25 @@ def loss_for(model, example, cfg, device, store=None):
     return losses_for_batch(model, [example], cfg, device, store).mean()
 
 
-@torch.no_grad()
-def mean_baseline_losses(example, cfg):
-    """Comparable per-well constant predictions, using pre-L2 log expression.
+def optimizer_step(model, optimizer, examples, cfg, device, store, groups):
+    """Run the same forward, backward and update in training and benchmarks."""
+    optimizer.zero_grad(set_to_none=True)
+    losses = losses_for_batch(model, examples, cfg, device, store)
+    if not torch.isfinite(losses).all():
+        raise FloatingPointError("Non-finite training loss")
+    losses.mean().backward()
+    norms, total = gradient_norms(model, groups)
+    if not math.isfinite(total):
+        raise FloatingPointError("Non-finite training gradients")
+    if cfg.grad_clip:
+        torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip, error_if_nonfinite=True)
+    optimizer.step()
+    return losses.detach().cpu().tolist(), norms, total
 
-    t_mean_loss uses the sampled target cells' per-gene mean (an oracle
-    constant-prediction reference). i_mean_loss uses the sampled input DMSO
-    cells' per-gene mean. Neither baseline participates in optimization.
-    """
-    target = example.target.detach().float().unsqueeze(0)
-    with torch.autocast(device_type=target.device.type, enabled=False):
-        target_mean = target.mean(dim=1, keepdim=True).expand_as(target)
-        input_mean = example.control.detach().float().mean(dim=-1)
-        input_mean = input_mean.to(target.device)[None, None, :].expand_as(target)
-        t_mean_loss = perturbation_loss(target_mean, target, cfg.scale_exponent)
-        i_mean_loss = perturbation_loss(input_mean, target, cfg.scale_exponent)
-    return float(t_mean_loss), float(i_mean_loss)
+
+@torch.no_grad()
+def input_mean_loss(example, cfg):
+    """Score the mean DMSO context profile against the target expression."""
+    target = example.target.float()
+    input_mean = example.control.float().mean(dim=-1)
+    return float(perturbation_loss(input_mean, target, cfg.scale_exponent))

@@ -1,14 +1,10 @@
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 import torch
 import torch.nn.functional as F
 
 from models.model import ExternalPerturbAttention
-from models.training.checkpoints import load_checkpoint
-from models.training.config import TrainingConfig
 
 
 class AttentionNormalizationTests(unittest.TestCase):
@@ -38,20 +34,6 @@ class AttentionNormalizationTests(unittest.TestCase):
         out.square().mean().backward()
         self.assertTrue(torch.isfinite(x.grad).all())
         self.assertTrue(torch.isfinite(chem.grad).all())
-
-    def test_full_checkpoint_with_legacy_attention_norms_is_rejected(self):
-        config = TrainingConfig(dim=16, conc_dim=4, heads=2).to_dict()
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "last.pt"
-            for schema, legacy_fields in (
-                (10, {}),
-                (12, {"legacy_attention_norms": True, "joint_normalization": True}),
-            ):
-                with self.subTest(schema=schema):
-                    torch.save(dict(schema_version=schema, config={**config, **legacy_fields}), path)
-                    with self.assertRaisesRegex(ValueError, "removed legacy attention norms"):
-                        load_checkpoint(path)
-
 
 if __name__ == "__main__":
     unittest.main()

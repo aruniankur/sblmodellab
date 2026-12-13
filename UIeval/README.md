@@ -61,9 +61,7 @@ targets or scales trigger a comparison warning.
 
 Top cards summarize the entire selected run. Completed-epoch scores come from
 `info.json` and update at epoch boundaries. Reconstruction probes from training
-files are labeled separately from held-out validation. Per-pass gradient norms
-are not the accumulated pre-clipping norm, so the dashboard does not invent a
-clipping rate. VRAM is recorded training memory, not live GPU utilization.
+files are labeled separately from held-out validation. Gradient charts display pre-clipping norms. VRAM is recorded training memory, not live GPU utilization.
 
 ## Data handling
 

@@ -33,13 +33,12 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIn(result["status"], ("fits", "tight", "cpu_completed"), result)
         self.assertEqual(result["completed_steps"], 1)
         self.assertEqual(result["n_genes"], 16)
-        self.assertEqual(result["micro_batches_per_unit"], 2)
         self.assertGreater(result["seconds_per_unit"], 0)
         self.assertGreater(result["parameters"], 0)
 
     def test_full_worker_performs_training(self):
         with patch("models.training.capacity.load_chemistry", return_value=fixtures.FakeChemistry()):
-            result = run_trial(self.config(model_type="full", accumulate_batches=False), steps=4, warmup=0)
+            result = run_trial(self.config(model_type="full"), steps=4, warmup=0)
         self.assertIn(result["status"], ("fits", "tight", "cpu_completed"), result)
         self.assertEqual(result["completed_steps"], 4)
         self.assertGreater(result["grad_total"], 0)
@@ -65,18 +64,17 @@ class BenchmarkTests(unittest.TestCase):
         before = set(self.fixture.root.rglob("*"))
         with patch("models.benchmark.isolated_trial",
                    side_effect=lambda cfg, options, timeout: run_trial(cfg, **options)) as worker:
-            row = benchmark(self.config(accumulate_batches=False))
+            row = benchmark(self.config())
         self.assertEqual(worker.call_args.args[1]["warmup"], 0)
         self.assertEqual(worker.call_args.args[1]["steps"], 4)
         self.assertEqual(row["completed_steps"], 4, row)
         self.assertEqual(len(row["step_seconds"]), 4)
         self.assertAlmostEqual(row["training_seconds"], sum(row["step_seconds"]))
-        self.assertEqual(row["micro_batches_per_unit"], 1)
         self.assertEqual(set(self.fixture.root.rglob("*")), before)
 
     def test_progress_tracks_completed_updates(self):
         with patch("models.training.capacity.tqdm") as tqdm:
-            result = run_trial(self.config(accumulate_batches=False), steps=4, warmup=0, progress=True)
+            result = run_trial(self.config(), steps=4, warmup=0, progress=True)
         self.assertEqual(result["completed_steps"], 4, result)
         self.assertEqual(tqdm.call_args.kwargs["total"], 4)
         self.assertFalse(tqdm.call_args.kwargs["disable"])
@@ -87,7 +85,7 @@ class BenchmarkTests(unittest.TestCase):
         with patch("models.benchmark.isolated_trial", return_value={
                 "status": "oom", "completed_steps": 3, "reason": "out of memory"}), \
                 patch("builtins.print") as printed:
-            benchmark(self.config(accumulate_batches=False))
+            benchmark(self.config())
         self.assertIn("3/4", printed.call_args.args[0])
         self.assertIn("out of memory", printed.call_args.args[0])
 

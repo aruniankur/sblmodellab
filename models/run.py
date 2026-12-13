@@ -70,7 +70,7 @@ def existing_runs(root):
 def main():
     amp = check_environment()
     from models.training.data import discover_files
-    from models.training.config import TRAINED_ROOT, TrainingConfig
+    from models.training.config import LAST_TRAINING_PLATE, TRAINED_ROOT, VALIDATION_PLATE, TrainingConfig
     from models.training.engine import train
 
     action = choice("Training", ["Train a new model", "Continue an existing model"])
@@ -91,19 +91,20 @@ def main():
         return
 
     model_type = ("full", "control")[choice("Model", ["Full chemical perturbation model", "Control: DMSO only"])]
-    mode = ("all", "cell_line")[choice("Data", ["All eligible cell lines, plates 1-12", "One cell line, plates 1-12"])]
+    mode = ("all", "cell_line")[choice("Data", ["All eligible cell lines", "One cell line"])]
     cfg = TrainingConfig(model_type=model_type, mode=mode, amp=amp)
+    print(f"Training plates 1-{LAST_TRAINING_PLATE}, validation plate {VALIDATION_PLATE}.")
     if mode == "cell_line":
         while True:
             cfg.cell_line = input("Cell-line ID (e.g. CVCL_0428): ").strip().upper()
             try:
                 plates = sorted({r["plate"] for r in discover_files(cfg)})
-                if len(plates) <= cfg.val_plates:
-                    raise ValueError(f"{cfg.cell_line} needs at least {cfg.val_plates + 1} plates")
+                if VALIDATION_PLATE not in plates or not any(p <= LAST_TRAINING_PLATE for p in plates):
+                    raise ValueError(f"{cfg.cell_line} needs plate {VALIDATION_PLATE} and at least one training plate")
             except ValueError as exc:
                 print(exc)
                 continue
-            print(f"Candidate plates for {cfg.cell_line}: {plates}; {cfg.val_plates} usable plates reserved for validation.")
+            print(f"Candidate plates for {cfg.cell_line}: {plates}.")
             break
     if model_type == "control":
         print("Control has no attention stack: heads and head_dim set width/bottleneck; layers are inactive.")
@@ -115,9 +116,8 @@ def main():
         print(f"Derived dim={cfg.dim}, conc_dim={cfg.conc_dim}")
         cfg.layers = number("layers", 1, 0 if model_type == "control" else 1)
         cfg.batch_size = number("treatment wells per forward batch (B)", 2)
+        cfg.batches_per_plate = number("training batches per plate per epoch (N)", cfg.batches_per_plate)
         cfg.query_chunk = number("co-expression query chunk size (0 disables chunking)", cfg.query_chunk, minimum=0)
-        if model_type == "full":
-            cfg.readout_chunk = number("coordinate readout chunk size (0 disables chunking)", 4, minimum=0)
         cfg.epochs = number("epochs", 60 if mode == "all" else 10)
         try:
             cfg.validate()

@@ -97,7 +97,7 @@ UIeval/.preview_runs/
 
 # Local report notes and model-improvement history
 /model_improvement_notes/
-run.md
+/debug.log
 # Generated architecture presentation images
 /architecture-overview-slide.png
 /architecture-overview-detailed.png

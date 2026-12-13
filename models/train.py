@@ -11,8 +11,8 @@ from models.training.config import parse_args
 from models.training.engine import dry_run, train
 
 
-def main(argv=None):
-    args, cfg = parse_args(argv)
+def main(argv=None, *, single=False):
+    args, cfg = parse_args(argv, single=single)
     if args.resume:
         return train(resume=args.resume, additional_epochs=args.epochs if args.epochs is not None else 10,
                      grad_clip=args.grad_clip, batch_size=args.batch_size)

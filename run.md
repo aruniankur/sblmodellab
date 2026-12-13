@@ -9,7 +9,7 @@ Run commands from the repository root. Linux/server examples use Bash; Windows s
 | `full` | DMSO | Chemically treated | Chemical token embeddings, concentration, target coordinates |
 | `control` | DMSO | DMSO | Target coordinates; no chemical cache or perturbation attention stack |
 
-Both models support all-file training and single-file training. Context and target cells always come from the same plate and cell line. Cross-well sampling and overlapping context/target cells are allowed. Training uses plates 1-12.
+Both models support all-file training and single-file training. Context and target cells always come from the same plate and cell line. Cross-well sampling and overlapping context/target cells are allowed. Training uses plates 1–13, with plate 14 reserved for validation in multi-file runs.
 
 This guide starts with already prepared H5AD files; the training launcher does not download Tahoe-100M or generate coordinates.
 
@@ -161,7 +161,7 @@ This is a suggested starting candidate, not a measured memory guarantee for your
 | Perturbation layers | 4 |
 | Initial epochs | 10 |
 | DMSO context cells | 512 |
-| Target cells | 128 |
+| Target cells per well | 1 |
 | Learning rate | 0.0001 |
 | Gradient clipping | 3 |
 | Precision | BF16, when supported |
@@ -200,8 +200,8 @@ python models/train.py --model control --heads 8 --head-dim 100 --epochs 10
 These example filenames must exist in your data directory:
 
 ```bash
-python models/train_small.py --model full --file plate6_CVCL_1125.h5ad --heads 8 --head-dim 128 --layers 4 --epochs 10
-python models/train_small.py --model control --file plate6_CVCL_1125.h5ad --heads 8 --head-dim 100 --epochs 10
+python models/train.py --model full --single-file plate6_CVCL_1125.h5ad --heads 8 --head-dim 128 --layers 4 --epochs 10
+python models/train.py --model control --single-file plate6_CVCL_1125.h5ad --heads 8 --head-dim 100 --epochs 10
 ```
 
 Omit `--file` to select interactively. Single-file training defaults to learning rate `0.0003` and dropout `0`; all-file training defaults to `0.0001` and dropout `0`. Both use clipping at 3.
@@ -261,12 +261,10 @@ Saved data paths must remain accessible. Moving a run between machines does not 
 
 New full-model runs learn one embedding per cell line. The embedding modulates
 the gene embeddings before co-expression attention. The run saves its cell-line
-ID mapping so a resumed run uses the same embedding rows. Held-out lines have
-separate rows with no training examples for them. The control model retains its
+ID mapping so a resumed run uses the same embedding rows. Plate 14 validation uses the same embedding rows as training. The control model retains its
 five log-expression statistics.
 
-Current checkpoints use schema 14. Earlier full-model checkpoints require the
-code revision that trained them. Older control checkpoints can still resume.
+Current checkpoints use schema 16. Start a new run when switching from an earlier checkpoint schema.
 
 ## 9. Understand saved files and progress
 
@@ -290,13 +288,13 @@ models/trained_model/
 
 Checkpoints are saved initially, every 50 optimizer updates by default, and at epoch boundaries. After an interruption, resume discards CSV rows beyond the committed checkpoint and replays that unsaved work.
 
-Default all-file sampling uses five available plates per training cell line per epoch and up to two target-well backward passes per optimizer update. Single-file mode visits each eligible target well per epoch.
+The launcher asks for N training batches per plate per epoch. Set it with `--batches-per-plate N` for a CLI run. Each eligible plate and cell line contributes N optimizer updates per epoch. A cell line present on all 13 training plates gets 26 updates at N=2. Single-file mode visits each eligible target well per epoch.
 
-Full all-file training holds out two eligible cell lines and evaluates their first two available plates. Control and single-file runs use fixed reconstruction probes from training files. Those probes measure fitting, not held-out generalization.
+Full and control multi-file runs validate on eligible plate 14 files for cell lines represented in training. Single-file runs report a fixed reconstruction probe from the training file.
 
 The loss is squared error summed over genes, averaged over cells/examples and divided by `num_genes ** 0.5`. Compare runs only when the loss definition, gene panel and evaluation samples are compatible.
 
-Gradient columns use eight decimal places and report each backward pass's contribution **before clipping**, with accumulation averaging undone. They are not the actual accumulated optimizer-step norm, so counting rows above 3 does not give the clipping rate. CSV formatting does not change tensor precision. The tqdm display and each CSV row also report `t_mean_loss` (the sampled target cells� per-gene mean repeated across targets) and `i_mean_loss` (the sampled input DMSO cells� per-gene mean). Both use the same loss formula and scale as `loss`; they are logging-only comparisons. `t_mean_loss` uses target data and is an optimistic constant-prediction reference. When resuming old logs, historical rows keep these fields blank; new rows include both values. There is no TensorBoard dependency; use tqdm and the dashboard.
+Gradient columns report pre-clipping norms to eight decimal places. Training logs the model loss and the DMSO context mean baseline (`i_mean_loss`).
 
 ## 10. Live dashboard in a second terminal
 
@@ -397,21 +395,21 @@ Extract the archive directly into `models/trained_model/`, keeping the enclosed 
 | BF16 unsupported | Use the interactive launcher or pass `--amp off` to direct training |
 | Missing chemical cache | Build it once or supply `--atom-cache` to direct full training |
 | Missing drug identifier | Ensure the chemical table/cache covers the dataset's drug identifiers |
-| No usable training data | Root path, plate 1-12 filenames, DMSO wells, finite coordinates and minimum eligible cell counts |
+| No usable training data | Root path, plate 1–14 filenames, DMSO wells, finite coordinates and minimum eligible cell counts |
 | Gene identity/order mismatch | All selected files must use the same gene vocabulary in the same order |
-| Out of memory | Benchmark fewer layers or smaller head dimensions; try smaller query/readout chunks |
+| Out of memory | Benchmark fewer layers or smaller head dimensions; try smaller query chunks |
 | Dashboard unreachable | Use its printed server address or an SSH tunnel; confirm the chosen port |
 | Resume fails after transfer | Preserve saved files and make saved dataset paths accessible |
 
 Memory-tuning example for a **new** run:
 
 ```bash
-python models/train.py --model full --heads 8 --head-dim 128 --layers 4 --epochs 10 --readout-chunk 8
+python models/train.py --model full --heads 8 --head-dim 128 --layers 4 --epochs 10
 ```
 
-Readout chunks limit coordinate readout memory. Use `--query-chunk` to limit co-expression SDPA memory in either model. The full model evaluates gene self-attention in one call. Match your chunk settings in the benchmark.
+Each well supplies one target coordinate. Use `--query-chunk` to limit co-expression SDPA memory in either model. The full model evaluates gene self-attention in one call. Match your chunk settings in the benchmark.
 
-Useful defaults: weight decay `0.01`, gradient clipping `3`, scale exponent `0.5`, query chunk `8192`, readout chunk `16`, and seed `0`.
+Useful defaults: weight decay `0.01`, gradient clipping `3`, scale exponent `0.5`, query chunk `8192`, and seed `0`.
 
 For new-run architecture ablations, training accepts `--no-chem-ffn-residual`, `--no-gene-residual` and `--normalization none`. The control model also accepts `--no-gene-stats`. Do not use these flags with resume.
 

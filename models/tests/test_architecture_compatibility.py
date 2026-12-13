@@ -11,13 +11,10 @@ class ArchitectureCompatibilityTests(unittest.TestCase):
         config = dict(cfg.to_dict(), legacy_attention_norms=False)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "last.pt"
-            torch.save(dict(schema_version=13, config=config), path)
-            with self.assertRaisesRegex(ValueError, "predates cell-line embeddings"):
+            torch.save(dict(schema_version=15, config=config), path)
+            with self.assertRaisesRegex(ValueError, "Start a new run"):
                 load_checkpoint(path)
-            config["gene_statistics"] = True
-            torch.save(dict(schema_version=13, config=config), path)
-            with self.assertRaisesRegex(ValueError, "removed gene statistics"):
-                load_checkpoint(path)
+
 
     def test_full_checkpoint_requires_the_saved_cell_line_mapping(self):
         cfg = TrainingConfig(heads=2, head_dim=8)
@@ -36,12 +33,3 @@ class ArchitectureCompatibilityTests(unittest.TestCase):
                                     num_cell_lines=len(saved["plan"]["cell_line_ids"]))
             restored.load_state_dict(saved["model"], strict=True)
             torch.testing.assert_close(model.cell_embedding.weight, restored.cell_embedding.weight)
-
-    def test_new_schema_requires_architecture_settings(self):
-        with tempfile.TemporaryDirectory() as directory:
-            config = TrainingConfig().to_dict()
-            config.pop('ffn_multiplier')
-            path = Path(directory) / 'last.pt'
-            torch.save(dict(schema_version=8, config=config), path)
-            with self.assertRaisesRegex(ValueError, 'FFN-width'):
-                load_checkpoint(path)

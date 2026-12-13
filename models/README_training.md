@@ -33,7 +33,7 @@ Full-model blocks use pre-normalization before attention and FFNs. The chemical
 FFN residual computes `chem_context + chem_ffn(chem_ffn_norm(chem_context))`.
 Use `--no-chem-ffn-residual` to disable the residual for a new run.
 
-## Two models, two training modes
+## Models and training modes
 
 | Model | Context | Target | Extra input |
 |---|---|---|---|
@@ -42,34 +42,34 @@ Use `--no-chem-ffn-residual` to disable the residual for a new run.
 
 For both models, context and target always belong to the **same plate and cell
 line**. Different DMSO wells and overlapping cells are allowed. All training is
-restricted to plates **1-12**, including single-file training.
+restricted to plates **1–13**, including single-file training. All-file and
+one-cell-line runs validate only on **plate 14**, using eligible files for cell
+lines represented in training. These modes require usable plate 14 data.
 
-- **Full all-file mode (new runs):** visit every eligible training plate/cell-line
-  file once per epoch. Select one batch of up to B treatment wells, rotating
+- **Full multi-file mode (default):** visit every eligible training plate/cell-line
+  file N times per epoch. For each visit, sample up to B treatment wells, rotating
   among the least-exposed available MolFormer classes, then chemicals and wells.
   B=2 uses different classes whenever at least two are available. Each item uses
   a DMSO well from that same file; DMSO assignment is shuffled without replacement
   before cycling. One forward/backward batch produces one optimizer update.
-- **Legacy/control all-file mode:** select five distinct available plates per
-  training cell line and up to `max(batch_size, batches_per_unit)` target wells
-  per file. `--sampling-strategy legacy` selects this schedule for a new full run.
+- **Control multi-file mode (default):** visit every eligible training file
+  N times per epoch and sample up to B DMSO target wells per visit.
 - **Single-file mode:** visit every eligible target well in the chosen file once
-  per epoch, in random order, grouped into B-well batches. Each forward batch
-  has one backward pass and one optimizer update.
-- **Control:** train every eligible cell line with usable coordinates (48 in the
-  intended dataset). No cell lines are reserved. Fixed DMSO reconstruction probes
-  measure fitting; they are not held-out generalization measurements.
-- **Full:** reserve two eligible cell lines by a fixed seeded split. Score them
-  on their first two available plates with fixed-seed sampling. Single-file runs
-  instead use fixed reconstruction probes from the same training file.
+  per epoch in B-well batches and report a reconstruction probe on that file.
+
+The interactive launcher asks for N, the number of training batches per eligible
+plate and cell line per epoch. Use `--batches-per-plate N` on the command line.
+The default is 1. With N=2, a cell line present on all 13 training plates gets
+26 optimizer updates per epoch and, at B=2 with two eligible wells per plate,
+52 target-cell draws. Plate 14 is evaluated once per epoch.
 
 The planner checks finite-coordinate wells and matching gene identity/order.
 Optional `_coord_verify.csv` bookkeeping skips files known to have no coordinates.
 The actual usable files, training lines, validation lines, and cell-line ID
 mapping are saved with the run. Full models use one trainable embedding row per
 planned line. Its feature-wise product with the learned gene embedding is
-normalized before co-expression SDPA and the merger. Each held-out line has its
-own embedding row but contributes no training examples to learn it.
+normalized before co-expression SDPA and the merger. Plate 14
+uses the same cell-line embedding rows as training.
 No cell-line IDs or gene counts are hard-coded. A file without DMSO context or an
 eligible target well is omitted. The summary reports the actual number of lines.
 
@@ -80,7 +80,7 @@ eligible target well is omitted. The summary reports the actual number of lines.
 `canonical_smiles`, `concentration`, `coord_1`, and `coord_2`.
 
 Only sampled rows are densified and converted to `log1p(CP10K)`. Defaults are
-512 context cells and 128 target cells, with a target-well eligibility threshold
+512 context cells and one target cell per well, with a target-well eligibility threshold
 of 128 cells. Sampling uses replacement when a context or target pool is smaller
 than its requested sample count. Duplicate sampled rows are read once and then
 expanded back into the requested order.
@@ -97,7 +97,7 @@ cells and examples, and divided by `n_genes ** 0.5`.
 Full-grid defaults: AdamW, learning rate `1e-4`, weight decay `0.01`, gradient
 clipping `3.0`, dropout `0`, eight heads of width `64` (total width `512`,
 bottleneck `64`) and one perturbation block. Single-file fitting uses learning
-rate `3e-4` and dropout `0`, also with clipping `3.0`. Readout chunk `16` bounds readout memory in both models. Both models use query chunk `8192` for co-expression SDPA.
+rate `3e-4` and dropout `0`, also with clipping `3.0`. Both models use query chunk `8192` for co-expression SDPA.
 
 Install torch with the appropriate CUDA build, then:
 
@@ -135,26 +135,18 @@ are removed before continuing, preventing duplicate backward-pass records.
 If an epoch is incomplete, finishing it counts as the first additional epoch.
 Older checkpoints from the previous pipeline are not accepted as resumable runs.
 
-`log.csv` contains epoch, unit, optimizer step, backward-pass index, micro-batch,
-accumulation count, file, plate, cell line, input/target sample, drug, dose, loss,
-backward loss, gradient norm by module, total gradient norm, elapsed time and peak
-allocated VRAM. No separate gradient CSV is created.
+`log.csv` records each optimizer step with the plate and well identifiers,
+batch size, model loss, DMSO mean baseline, pre-clipping gradient norms, timing,
+and peak allocated VRAM. Gradient norms are formatted to eight decimal places.
 
-`loss` is the unaveraged example objective; `backward_loss` is `loss / number of
-micro-batches in the unit`. Gradient columns measure that example's contribution
-before clipping, with accumulation averaging undone. Prior accumulated gradients
-are subtracted so each row describes its own backward pass. Gradient CSV fields
-use eight digits after the decimal point (text formatting, not FP16/BF16 tensor storage); loss
-and training/checkpoint precision are unchanged. For accumulation,
-this requires a temporary copy of the preceding gradients.
 
 ## Non-interactive commands
 
 ```powershell
 python models/train.py --model control --epochs 60
 python models/train.py --model full --heads 8 --head-dim 128 --epochs 60
-python models/train_small.py --model control --file plate6_CVCL_1125.h5ad --epochs 10
-python models/train_small.py --model full --file plate6_CVCL_1125.h5ad --epochs 10
+python models/train.py --model control --single-file plate6_CVCL_1125.h5ad --epochs 10
+python models/train.py --model full --single-file plate6_CVCL_1125.h5ad --epochs 10
 python models/train.py --resume models/trained_model/<run> --epochs 10
 python models/train.py --model control --dry-run
 ```
@@ -190,7 +182,7 @@ optimizer updates per invocation; `--max-units-per-epoch` caps sampled units.
 Change sampling in `training/data.py`, defaults in `training/config.py`, metrics
 in `training/metrics.py`, or model integration in `training/modeling.py`. Both
 entry points use the same engine. When changing persisted state or CSV schema,
-bump the checkpoint schema and explicitly handle old-run compatibility.
+bump the checkpoint schema.
 
 Run checks without touching real data:
 
@@ -209,7 +201,7 @@ python models/benchmark.py
 ```
 
 Enter heads, head dimension, batch size (wells per update), layers, and query chunk size. The script
-selects the first usable plate1..12 H5AD file automatically and prints its path.
+selects the first usable plate1..13 H5AD file automatically and prints its path.
 Total width is `heads * head_dim`; the concentration dimension is `head_dim`.
 For a non-interactive configuration:
 
@@ -232,7 +224,7 @@ including worker startup and data loading. OOM, numerical errors, and timeouts a
 printed as failures, with a nonzero exit code if four steps did not complete.
 Temporary subprocess request/result files are removed automatically.
 
-Use `--amp`, `--query-chunk`, `--readout-chunk`, `--n-control`, `--n-target`,
+Use `--amp`, `--query-chunk`, `--n-control`,
 `--min-cells` and `--normalization` to match your training setup. The control
 model also accepts `--no-gene-stats`, and layers have no effect for that model.
 One file and one sampled batch do not predict every workload in a full training run.
@@ -262,12 +254,6 @@ For an explicit new-run ablation, pass `--normalization none` to `train.py`,
 `train_small.py` or `benchmark.py`. Saved metadata and benchmark results record
 which architecture was used. Gradient columns include each trainable norm group.
 
-Checkpoint schema 2 introduced the normalization setting; schema 3 also records
-the gene-statistics setting. Schema-1 checkpoints
-without that setting are interpreted as `none`, preserving their weights,
-optimizer parameter groups and CSV schema on resume. Normalized checkpoints
-resume with their own LayerNorm parameters and optimizer state. Normalization
-cannot be changed during resume; use a fresh run for a different architecture.
 
 ## Per-gene log-expression features in the control model
 
@@ -297,10 +283,6 @@ Use `--no-gene-stats` to disable the control-model summaries for a new run.
 The full model merges gene embeddings and co-expression context at width
 `dim + conc_dim`.
 
-Schema-1 and schema-2 control checkpoints without the statistics setting resume with
-`gene_statistics=False`; their merger weights, optimizer groups and original
-architecture are preserved. Schema 3 introduced the saved setting.
-Start a new run to use five-feature fusion with a formerly statistics-free model.
 
 ## Bring a server run back to your PC
 
@@ -337,34 +319,18 @@ The control model adds the gene embedding before merger LayerNorm. The full
 model adds the cell-line-conditioned gene embedding after merger LayerNorm.
 Use `--no-gene-residual` to disable this residual for a new run.
 
-### Training mean-loss comparisons
+### Training loss and baseline
 
-Every backward-pass CSV row and tqdm postfix includes `loss`, `t_mean_loss`,
-and `i_mean_loss`. The target baseline repeats the sampled target cells' mean
-expression vector; the input baseline repeats the sampled DMSO cells' mean
-expression vector. Means are computed per gene from log1p(CP10K) expression,
-before the model's L2 normalization. Both use the model's squared-error loss
-and `scale_exponent`, without accumulation averaging, and do not affect gradients
-or checkpoint selection. The target mean is a target-derived constant reference.
-Schema 7 adds these CSV columns. On resume, old committed rows receive blank
-baseline fields; values cannot be reconstructed from historical scalar losses.
+Training reports the model loss and `i_mean_loss`, which scores the mean DMSO
+context profile against the target cell. The baseline uses the same loss scale
+as the model. It is logged for comparison.
 
-Full models use `ffn_multiplier=2` for both FFNs. Use
-`--ffn-multiplier 4` for a wider new run.
+### Checkpoint format
 
-Every attention block computes `z = x + gene_context + 0.2 * chem_context`
-and returns `z + gene_ffn(gene_ffn_norm(z))`. The chemical contribution
-uses the output of the chemical FFN residual.
+Resume supports schema 16. Start a new run when switching from an earlier
+checkpoint schema.
 
-### Full-model checkpoint compatibility (schema 14)
-
-Schema 14 saves the cell-line ID mapping with the data plan. Resume restores
-that mapping, the embedding weights, and optimizer state. Earlier full-model
-checkpoints require the code revision that trained them. Start a new run to
-train the cell-line-conditioned architecture. Older control checkpoints can
-still resume.
-
-### Eight-class sampling (schema 12)
+### Eight-class sampling
 
 New full all-file runs default to `sampling_strategy=class_rotation`.
 The frozen mapping is `Chemcial_info/drug_cluster_labels_k8.json`; override with
@@ -374,9 +340,8 @@ its hash are stored in the plan. No clustering runs during training or resume.
 The approved 367-drug membership is preserved; other library drugs are assigned
 to the nearest frozen centroid for alternate training splits.
 
-For the current split, B=2 means 550 updates and 1,100 treatment presentations
-per epoch, with every available class in each file covered within four complete
-epochs. Files with missing classes use only their available classes; one-class
+With B=2, each full batch presents two treatment wells. Each file with
+eight available classes covers them within four complete epochs. Files with missing classes use only their available classes; one-class
 files may repeat a class within a batch. Wells remain unique within a batch.
 Short files yield short batches. B stays configurable; larger batches rotate
 through available classes before repeating a class. Control wells cycle when
@@ -386,18 +351,10 @@ Class/drug/well rotation counts are saved in `progress.sampler_state`, together
 with the planned epoch units and their execution cursor. Counts describe planned
 exposure, including pending units; completed exposure can be read from the CSV.
 Each `batch_samples` entry includes its chemical class and actual control well.
-Existing schema 1Ã¢â‚¬â€œ11 resumes retain their original sampler. Single-file and
-control-model schedules remain unchanged. `passes_per_cell_line` and
-`batches_per_unit` no longer set the new full training epoch size; the latter
-still determines the fixed validation well count. Validation inputs are unchanged.
+Resumes use the saved data split and sampler. In the default schedule,
+`batches_per_unit` sets the number of validation wells sampled per file and
+batch size sets the maximum number of training wells per update.
 
 
-If a new server run reports 230 passes for 46 lines, it is using the legacy
-five-plates-per-line sampler. Updated startup output names the sampler and shows
-eligible training files, held-out files and updates per epoch. Synchronize the
-training package AND Chemcial_info/drug_cluster_labels_k8.json before restarting
-a new run. Updating files does not change a Python process already running;
-resuming its saved legacy configuration preserves the legacy schedule.
-For the current split, expect 550 training updates, not all 576 indexed files:
-held-out cell lines and ineligible files are excluded. Tqdm omits B; CSV retains
-batch_size for reproducibility.
+The epoch update count is N times the number of eligible training files for the
+selected cell lines, subject to any explicit epoch cap.
